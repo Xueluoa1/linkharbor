@@ -27,6 +27,24 @@ class Tests
             Check(new Settings().Folder == Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyVideos),"拾链"), "installed downloads in user videos directory");
         } finally { File.Delete(marker); }
         CheckCookieSettings();
+        foreach(string host in new[]{"v.kuaishou.com","chenzhongtech.com","m.weibo.cn","t.cn","vt.tiktok.com","vm.tiktok.com","x.com","twitter.com","instagram.com"})
+        {
+            string link="https://"+host+"/post/x";
+            Check(Arguments.SplitLinks("观看 share "+link+" 复制此链接；"+link).SequenceEqual(new[]{link}),"share caption "+host);
+        }
+        Check(new[]{"kwimgs.com","yximgs.com","weibo.com","sinaimg.cn","t.cn"}.All(h=>Arguments.IsDomestic("https://"+h+"/x")) &&
+            new[]{"vm.tiktok.com","instagram.com","x.com","weibo.com.example.com"}.All(h=>!Arguments.IsDomestic("https://"+h+"/x")),"domestic CDN and international proxy boundaries");
+        var gallery=MediaInfo.FromJson("{\"id\":\"1\",\"extractor\":\"douyin\",\"formats\":[],\"_linkharbor_cookie_jar\":\"fixture\",\"_linkharbor_assets\":[{\"url\":\"https://p.douyinpic.com/a\",\"index\":1,\"kind\":\"image\"}],\"http_headers\":{\"Referer\":\"https://www.douyin.com/\"}}","https://www.douyin.com/note/1",true);
+        Check(gallery.HasImages && !gallery.HasAudio && !gallery.HasVideo && gallery.HttpHeaders.ContainsKey("Referer") &&
+            !gallery.PreResolvedInfoJson.Contains("_linkharbor_") && gallery.BrowserCookieJar=="fixture","gallery-only metadata isolated from yt-dlp");
+        var tik=MediaInfo.FromJson("{\"id\":\"42\",\"extractor\":\"TikTok\",\"formats\":[{\"format_id\":\"download_addr\",\"height\":1080},{\"format_id\":\"play_addr\",\"height\":720}]}","https://www.tiktok.com/@a/video/42");
+        Check(tik.FormatCount==1 && !tik.PreResolvedInfoJson.Contains("download_addr"),"TikTok native playback selection survives load-info-json");
+        Check(MediaInfo.FormatDuration(0.5)=="00:00:00" && MediaInfo.FormatDuration(3661.99)=="01:01:01",
+            "duration displays whole seconds with padded hours, minutes and seconds");
+        Check(MediaInfo.FormatDuration(86400)=="24:00:00" && MediaInfo.FormatDuration(360062)=="100:01:02" &&
+            MediaInfo.FormatDuration(35999999)=="9999:59:59", "duration preserves total hours through the supported limit");
+        Check(new[]{0d,-1d,Double.NaN,Double.PositiveInfinity,Double.NegativeInfinity,35999999.1,Double.MaxValue}
+            .All(seconds=>MediaInfo.FormatDuration(seconds)=="—"), "invalid or extreme duration and ETA use a dash");
         Check(Arguments.ValidateUrl(" https://example.com/watch?v=1&list=2 ") == "https://example.com/watch?v=1&list=2", "trim URL without losing query");
         Reject(() => Arguments.ValidateUrl("file:///C:/Windows/win.ini"), "reject local file URLs");
         Reject(() => Arguments.ValidateUrl("--exec calc.exe"), "reject option injection");
@@ -125,7 +143,15 @@ class Tests
         try
         {
             File.WriteAllText(file,"{\"CookieFile\":\"old.txt\"}");
-            Check(Settings.Read(file).BoundCookieFiles().SequenceEqual(new[]{"old.txt"}),"restore legacy single-cookie binding");
+            var legacy=Settings.Read(file);
+            Check(legacy.BoundCookieFiles().SequenceEqual(new[]{"old.txt"}),"restore legacy single-cookie binding");
+            Check(legacy.PreferredMode==0 && legacy.PreferredVideoCodec==0,"legacy format preferences use defaults");
+            Settings.Update(file,s=>{s.PreferredMode=3;s.PreferredVideoCodec=5;});
+            var saved=Settings.Read(file);
+            Check(saved.ModeFor(true)==3 && saved.ModeFor(false)==3 && saved.PreferredVideoCodec==5,"persist M4A and AV1 preferences across restart");
+            Settings.Update(file,s=>{s.PreferredMode=-1;s.PreferredVideoCodec=6;});
+            saved=Settings.Read(file);
+            Check(saved.PreferredMode==0 && saved.ModeFor(false)==1 && saved.PreferredVideoCodec==0,"invalid preferences fall back and audio-only selection is transient");
             Settings.Update(file,s=>s.UpdateCookieFiles(new[]{"second.txt","third.txt","second.txt"}));
             Check(Settings.Read(file).BoundCookieFiles().SequenceEqual(new[]{"old.txt","second.txt","third.txt"}),"multiple bindings survive restart in insertion order");
             Settings.Update(file,s=>s.UpdateCookieFiles(new[]{"OLD.txt"}));

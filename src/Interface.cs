@@ -11,6 +11,7 @@ namespace LinkHarbor
     sealed partial class MainForm
     {
         float uiScale=1;
+        Icon appIcon;
         MeshPanel surface;
         Panel body, topbar, hero;
         Card inputCard, mediaCard, transferCard, saveCard, networkCard;
@@ -24,7 +25,28 @@ namespace LinkHarbor
         [DllImport("user32.dll")] static extern IntPtr SendMessage(IntPtr hWnd,int msg,IntPtr wParam,IntPtr lParam);
         int S(float n){return (int)Math.Round(n*uiScale);}
         void Place(Control c,float x,float y,float w,float h){c.Bounds=Rectangle.FromLTRB(S(x),S(y),S(x+w),S(y+h));}
-        Font TextFont(float size,bool bold=false){return new Font("Microsoft YaHei UI",size,bold?FontStyle.Bold:FontStyle.Regular);}
+        readonly Dictionary<Tuple<string,float,bool>,Font> fonts=new Dictionary<Tuple<string,float,bool>,Font>();
+        Font TextFont(float size,bool bold=false,string family="Microsoft YaHei UI")
+        {
+            var key=Tuple.Create(family,size,bold);
+            Font font;
+            if(!fonts.TryGetValue(key,out font))
+            {
+                font=new Font(family,size,bold?FontStyle.Bold:FontStyle.Regular);
+                fonts.Add(key,font);
+            }
+            return font;
+        }
+        protected override void Dispose(bool disposing)
+        {
+            base.Dispose(disposing);
+            if(!disposing)return;
+            if(appIcon!=null){appIcon.Dispose();appIcon=null;}
+            if(log!=null)log.Dispose();
+            tips.Dispose();
+            foreach(var font in fonts.Values)font.Dispose();
+            fonts.Clear();
+        }
         Label LabelAt(Control p,string text,int x,int y,int w,int h,float size,Color color,bool bold)
         {
             var c=new Label{Text=text,Font=TextFont(size,bold),ForeColor=color,BackColor=Color.Transparent,AutoEllipsis=true};Place(c,x,y,w,h);p.Controls.Add(c);return c;
@@ -36,6 +58,7 @@ namespace LinkHarbor
         Card MakeCard(Control p){var c=new Card();p.Controls.Add(c);return c;}
         const string CookieDropHint = "可拖入多个 Cookie .txt 文件，按链接自动匹配";
 
+        event Action CookieBindingsChanged;
         void AddCookieFiles(string[] paths)
         {
             var valid=new List<string>();
@@ -50,7 +73,8 @@ namespace LinkHarbor
                 catch(UnauthorizedAccessException) { }
                 rejected.Add(Path.GetFileName(path));
             }
-            if(valid.Count>0)ChangeCookieBindings(s=>s.UpdateCookieFiles(valid.ToArray()));
+            if(valid.Count>0 && ChangeCookieBindings(s=>s.UpdateCookieFiles(valid.ToArray())))
+                SetStatus("已绑定 Cookie 文件","已添加 "+valid.Count+" 个文件，解析时按网站匹配。");
             if(rejected.Count>0)
             {
                 string message="未能读取有效的 Netscape Cookie："+String.Join("、",rejected);
@@ -82,20 +106,27 @@ namespace LinkHarbor
         {
             cookieFiles=paths;
             int missing=paths.Count(p=>!File.Exists(p));
-            cookieLabel.Text=paths.Length==0 ? CookieDropHint : paths.Length==1 ? "已绑定："+Path.GetFileName(paths[0]) :
+            bool authorized=false;
+            try
+            {
+                authorized=!diagnostics && File.Exists(AppPaths.BilibiliCookies) && SiteCookieFile.ReadSites(AppPaths.BilibiliCookies)
+                    .Any(site=>site.Value && Arguments.HostMatches(site.Key,"bilibili.com"));
+            }
+            catch(IOException){}catch(UnauthorizedAccessException){}
+            string hint=authorized?"已启用 B 站网页授权（可继续拖入 Cookie .txt）":CookieDropHint;
+            cookieLabel.Text=paths.Length==0 ? hint : paths.Length==1 ? "已绑定："+Path.GetFileName(paths[0]) :
                 "已绑定 "+paths.Length+" 个 Cookie 文件 · 按链接匹配";
             if(missing>0)cookieLabel.Text+="（"+missing+" 个文件不可用）";
-            tips.SetToolTip(cookieLabel,paths.Length==0 ? CookieDropHint :
+            tips.SetToolTip(cookieLabel,(paths.Length==0 ? hint :
                 "同站点优先使用最近添加的有效文件："+Environment.NewLine+
-                String.Join(Environment.NewLine,paths.Reverse().Select(p=>Path.GetFileName(p)+(File.Exists(p)?"":"（不可用）"))));
+                String.Join(Environment.NewLine,paths.Reverse().Select(p=>Path.GetFileName(p)+(File.Exists(p)?"":"（不可用）"))))+(authorized && paths.Length>0?Environment.NewLine+"已启用 B 站网页授权":""));
+            clearCookies.Enabled=!busy && paths.Length>0;
+            if(CookieBindingsChanged!=null)CookieBindingsChanged();
         }
 
         void EnableCookieDrop(Control control)
         {
-            control.AllowDrop = true;
-            control.DragEnter += CookieFileDrag;
-            control.DragDrop += CookieFileDrop;
-            foreach (Control child in control.Controls) EnableCookieDrop(child);
+            Theme.EnableDrop(control,CookieFileDrag,CookieFileDrop);
         }
 
         string[] DroppedCookieFiles(DragEventArgs e)
@@ -121,7 +152,7 @@ namespace LinkHarbor
 
         TextBox TextAt(Control p,string placeholder,bool readOnly=false,bool multiline=false)
         {
-            var box=MakeCard(p);box.Radius=15;box.FillColor=Color.White;
+            var box=MakeCard(p);box.Radius=15;box.FillColor=Color.White;box.InteractiveBorder=true;
             var t=new TextBox{Font=TextFont(10),ForeColor=Ink,BackColor=Color.White,BorderStyle=BorderStyle.None,ReadOnly=readOnly,AccessibleName=placeholder,Multiline=multiline,AcceptsReturn=multiline,ScrollBars=multiline?ScrollBars.Vertical:ScrollBars.None,MaxLength=1048576};box.Controls.Add(t);
             box.Resize+=(s,e)=>{t.SetBounds(S(15),multiline?S(8):Math.Max(S(8),(box.Height-t.PreferredHeight)/2),Math.Max(S(20),box.Width-S(30)),multiline?Math.Max(S(24),box.Height-S(16)):t.PreferredHeight);};
             if(!multiline)t.HandleCreated+=(s,e)=>SendMessage(t.Handle,0x1501,(IntPtr)1,placeholder);
@@ -132,7 +163,7 @@ namespace LinkHarbor
                 Action updateHint=()=>hint.Visible=t.TextLength==0&&!t.Focused;
                 t.TextChanged+=(s,e)=>updateHint();t.GotFocus+=(s,e)=>updateHint();t.LostFocus+=(s,e)=>updateHint();hint.Click+=(s,e)=>t.Focus();
             }
-            t.GotFocus+=(s,e)=>box.Invalidate();t.LostFocus+=(s,e)=>box.Invalidate();
+
             return t;
         }
         ChoiceBox ComboAt(Control p){var c=new ChoiceBox{Font=TextFont(9.5f)};p.Controls.Add(c);return c;}
@@ -141,24 +172,35 @@ namespace LinkHarbor
         {
             using(var g=CreateGraphics())uiScale=g.DpiX/96f;
             Text="拾链 " + AppInfo.DisplayVersion + " · 视频解析下载";Font=TextFont(10);ForeColor=Ink;BackColor=Color.FromArgb(170,188,224);
-            FormBorderStyle=FormBorderStyle.None;AutoScaleMode=AutoScaleMode.None;Padding=new Padding(S(6));
+            KeyPreview=true;FormBorderStyle=FormBorderStyle.None;AutoScaleMode=AutoScaleMode.None;Padding=new Padding(S(6));
             MinimumSize=new Size(S(760),S(480));ClientSize=new Size(S(1180),S(748));StartPosition=FormStartPosition.CenterScreen;
             var screen=Screen.FromControl(this).WorkingArea;Size=new Size(Math.Min(Width,screen.Width-S(30)),Math.Min(Height,screen.Height-S(30)));
             MaximizedBounds=screen;
-            try{Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath);}catch{}
+            using(var stream=typeof(MainForm).Assembly.GetManifestResourceStream("LinkHarbor.AppIcon"))
+            using(var source=new Icon(stream))appIcon=(Icon)source.Clone();
+            Icon=appIcon;
             surface=new MeshPanel{Dock=DockStyle.Fill};Controls.Add(surface);
             surface.Resize+=(s,e)=>{ApplyCorners();LayoutShell();};
 
             topbar=new Panel{BackColor=Color.Transparent};surface.Controls.Add(topbar);
             var logo=ButtonAt(topbar,"",0,0,42,42,false,"link");logo.AccessibleName="拾链首页";logo.Click+=(s,e)=>Navigate("home");
             var wordmark=LabelAt(topbar,"拾链",54,2,70,27,16,Ink,true);
-            LabelAt(topbar,AppInfo.DisplayVersion + " · 正式版",55,30,120,14,7,Muted,false);
+            var versionLabel=LabelAt(topbar,AppInfo.DisplayVersion + " · 正式版",55,30,120,14,7,Muted,false);
             workflow=new WorkflowStrip{Font=TextFont(8.5f)};topbar.Controls.Add(workflow);
             var minimize=ButtonAt(topbar,"",0,0,32,32,false,"min");tips.SetToolTip(minimize,"最小化");minimize.Click+=(s,e)=>WindowState=FormWindowState.Minimized;
-            var maximize=ButtonAt(topbar,"",0,0,32,32,false,"max");tips.SetToolTip(maximize,"最大化 / 还原");maximize.Click+=(s,e)=>ToggleMaximize();
+            var maximize=ButtonAt(topbar,"",0,0,32,32,false,"max");tips.SetToolTip(maximize,"最大化");maximize.Click+=(s,e)=>ToggleMaximize();
             var close=ButtonAt(topbar,"",0,0,32,32,false,"close");tips.SetToolTip(close,"关闭");close.Click+=(s,e)=>Close();
             topbar.Resize+=(s,e)=>{float w=topbar.Width/uiScale;Place(workflow,Math.Max(190,(w-470)/2),2,400,42);Place(minimize,w-112,6,32,32);Place(maximize,w-75,6,32,32);Place(close,w-38,6,32,32);};
-            topbar.MouseDown+=DragWindow;wordmark.MouseDown+=DragWindow;topbar.DoubleClick+=(s,e)=>ToggleMaximize();
+            foreach(Control drag in new Control[]{topbar,wordmark,versionLabel,workflow})
+            {
+                drag.MouseDown+=DragWindow;drag.MouseMove+=ContinueWindowDrag;
+                drag.MouseUp+=(s,e)=>dragOrigin=null;drag.DoubleClick+=(s,e)=>{dragOrigin=null;ToggleMaximize();};
+            }
+            Resize+=(s,e)=>{
+                bool zoomed=WindowState==FormWindowState.Maximized;
+                maximize.Symbol=zoomed?"restore":"max";maximize.AccessibleName=zoomed?"向下还原":"最大化";
+                tips.SetToolTip(maximize,maximize.AccessibleName);maximize.Invalidate();
+            };
 
             homeNav=Rail("home","下载工作台",195);homeNav.Selected=true;homeNav.Click+=(s,e)=>Navigate("home");
             taskNav=Rail("download","当前下载任务",247);taskNav.Click+=(s,e)=>Navigate("task");
@@ -188,31 +230,39 @@ namespace LinkHarbor
             };
 
             inputCard=MakeCard(body);
-            var linkTitle=LabelAt(inputCard,"添加视频链接",22,12,125,25,10,Ink,true);
-            var linkNote=LabelAt(inputCard,"支持抖音、小红书、B站分享文案，多条用换行或分号分隔",150,14,600,23,8.5f,Muted,false);
+            var linkTitle=LabelAt(inputCard,"添加作品链接",22,12,125,25,10,Ink,true);
+            var linkNote=LabelAt(inputCard,LinkHint,150,14,600,23,8.5f,Muted,false);
             url=TextAt(inputCard,"粘贴视频链接或整段分享文案",false,true);
-            var clearLink=ButtonAt(inputCard,"清除",0,0,76,40,false);clearLink.Name="ClearLink";
+            var paste=ButtonAt(inputCard,"粘贴",0,0,56,34,false);paste.Click+=(s,e)=>PasteLinks();
+            clearLink=ButtonAt(inputCard,"清除",0,0,76,40,false);clearLink.Name="ClearLink";
             parse=ButtonAt(inputCard,"解析链接",0,0,132,44,true,"arrow");
             inputCard.Resize+=(s,e)=>{
                 float w=inputCard.Width/uiScale,h=inputCard.Height/uiScale;
                 bool tight=h<103;
                 float fieldTop=tight?31:42, fieldHeight=h-fieldTop-8, buttonHeight=tight?34:40;
                 Place(linkTitle,22,tight?6:12,125,25);Place(linkNote,150,tight?8:14,w-172,23);
-                Place(url.Parent,20,fieldTop,w-255,fieldHeight);
+                Place(url.Parent,20,fieldTop,w-300,fieldHeight);
                 float buttonTop=fieldTop+(fieldHeight-buttonHeight)/2;
-                Place(clearLink,w-223,buttonTop,75,buttonHeight);Place(parse,w-140,buttonTop,120,buttonHeight);
+                Place(paste,w-273,buttonTop,57,buttonHeight);Place(clearLink,w-210,buttonTop,62,buttonHeight);Place(parse,w-140,buttonTop,120,buttonHeight);
             };
             clearLink.Click+=(s,e)=>{url.Clear();ClearBatch();SetStatus("准备就绪","输入视频链接后，点击“解析链接”。");url.Focus();};
             parse.Click+=(s,e)=>StartOperation(ParseMedia);
-            url.TextChanged+=(s,e)=>{if(jobs.Count>0&&url.Text!=parsedInput){ClearBatch();SetStatus("链接已更改","点击“解析链接”获取这批视频的信息。");}};
+            url.TextChanged+=(s,e)=>{
+                if(jobs.Count>0&&url.Text!=parsedInput){ClearBatch();SetStatus("链接已更改","点击“解析链接”获取这批视频的信息。");}
+                int count=CountLinks(url.Text);
+                linkNote.Text=count>0?"已识别 "+count+" 条有效链接 · 按 Ctrl+Enter 立即解析":LinkHint;
+                linkNote.ForeColor=count>0?Blue:Muted;
+                clearLink.Enabled=!busy && (url.TextLength>0 || jobs.Count>0);
+            };
+            Theme.EnableDrop(inputCard,LinkDrag,LinkDrop);
 
             mediaCard=MakeCard(body);
             var mediaHeading=LabelAt(mediaCard,"视频与音频",22,14,120,25,11,Ink,true);
             var mediaChip=LabelAt(mediaCard,"自由选择下载内容",0,20,150,24,8,Muted,false);mediaChip.TextAlign=ContentAlignment.MiddleRight;
-            var glyph=new MediaGlyph();mediaCard.Controls.Add(glyph);Place(glyph,22,51,58,58);
+            glyph=new MediaGlyph();mediaCard.Controls.Add(glyph);Place(glyph,22,51,58,58);
             mediaTitle=LabelAt(mediaCard,"等待解析视频",106,60,400,48,13,Ink,true);
             mediaMeta=LabelAt(mediaCard,"解析后显示视频标题、时长与画质",107,105,400,22,8.5f,Muted,false);
-            mode=ComboAt(mediaCard);mode.AccessibleName="下载内容";mode.Items.AddRange(new object[]{"视频 + 音频","仅音频 · 原格式","仅音频 · MP3","AAC · M4A"});mode.SelectedIndex=0;
+            mode=ComboAt(mediaCard);mode.AccessibleName="下载内容";mode.Items.AddRange(new object[]{"视频 / 图集","仅音频 · 原格式","仅音频 · MP3","AAC · M4A"});mode.SelectedIndex=0;
             quality=ComboAt(mediaCard);quality.AccessibleName="最高画质";quality.Items.Add(new Quality{Label="解析后选择画质"});quality.SelectedIndex=0;
             videoCodec=ComboAt(mediaCard);videoCodec.AccessibleName="视频编码与封装";
             videoCodec.Items.AddRange(new object[]{"原始编码","H.264 · MP4","H.265 · MP4","MP4 快速封装","AV1 · MP4 直下","AV1 · MP4 转码"});videoCodec.SelectedIndex=0;
@@ -229,12 +279,13 @@ namespace LinkHarbor
                 Place(mode,22,choicesTop,col,choiceHeight);Place(quality,32+col,choicesTop,col,choiceHeight);
                 Place(videoCodec,42+2*col,choicesTop,col,choiceHeight);Place(modeHint,24,h-(tight?28:31),w-48,24);
             };
-            mode.SelectedIndexChanged+=(s,e)=>RefreshSelection();
-            videoCodec.SelectedIndexChanged+=(s,e)=>RefreshSelection();
+            glyph.Click+=PlayCompleted;mediaTitle.Click+=PlayCompleted;
+            mode.SelectedIndexChanged+=(s,e)=>FormatChanged(false);
+            videoCodec.SelectedIndexChanged+=(s,e)=>FormatChanged(true);
 
             transferCard=MakeCard(body);
             var taskHeading=LabelAt(transferCard,"当前任务 · 总进度",22,14,200,25,11,Ink,true);
-            percent=LabelAt(transferCard,"—",0,60,110,44,26,Blue,true);percent.Font=new Font("Segoe UI",26,FontStyle.Regular);percent.TextAlign=ContentAlignment.MiddleRight;
+            percent=LabelAt(transferCard,"—",0,60,110,44,26,Blue,true);percent.Font=TextFont(26,family:"Segoe UI");percent.TextAlign=ContentAlignment.MiddleRight;
             status=LabelAt(transferCard,"准备就绪",22,66,200,30,15,Ink,true);
             meter=new Meter();transferCard.Controls.Add(meter);
             detail=LabelAt(transferCard,"解析链接后，即可开始下载。",22,120,350,48,8.5f,Muted,false);
@@ -265,6 +316,10 @@ namespace LinkHarbor
             };
             browse.Click+=(s,e)=>{using(var picker=new FolderBrowserDialog{Description="选择视频的本地保存位置",SelectedPath=folder.Text})if(picker.ShowDialog(this)==DialogResult.OK){folder.Text=picker.SelectedPath;SaveSettings();}};
             open.Click+=(s,e)=>OpenFolder();
+            folder.TextChanged+=(s,e)=>tips.SetToolTip(folder,folder.Text);
+            Theme.EnableDrop(saveCard,(s,e)=>e.Effect=!busy && Theme.DroppedFolder(e)!=null?DragDropEffects.Copy:DragDropEffects.None,
+                (s,e)=>{string path=Theme.DroppedFolder(e);if(busy || path==null)return;
+                    folder.Text=path;SaveSettings();SetStatus("已更新保存位置",path);});
 
             networkCard=MakeCard(body);network=networkCard;
             var networkTitle=LabelAt(networkCard,"网络与登录",22,14,90,27,11,Ink,true);
@@ -274,17 +329,18 @@ namespace LinkHarbor
             var manage=ButtonAt(networkCard,"管理 Cookie",0,100,106,34,false);
             manage.Name="ManageCookies";
             manage.Click+=(s,e)=>{using(var dialog=CreateCookieManager())dialog.ShowDialog(this);};
-            var optional=ButtonAt(networkCard,"网页登录授权",0,12,106,32,false);
+            loginButton=ButtonAt(networkCard,"网页登录授权",0,12,106,32,false);
             var sites=new ContextMenuStrip();
-            foreach(string name in new[]{"抖音","小红书","哔哩哔哩"})
+            foreach(string name in new[]{"抖音","小红书","快手","微博","哔哩哔哩"})
             {
                 string site=name;
-                sites.Items.Add(name,null,async (s,e)=>await AuthorizeSite(site));
+                sites.Items.Add(name,null,(s,e)=>StartOperation(token=>AuthorizeSite(site),isAuthorization:true));
             }
-            optional.Click+=(s,e)=>sites.Show(optional,0,optional.Height);
-            optional.Disposed+=(s,e)=>sites.Dispose();
-            editable.Add(optional);
-            bypassDomestic=new CheckBox{Text="国内网站（抖音/B站/小红书）直连不走代理",Font=TextFont(8),BackColor=Color.Transparent};
+            loginButton.Click+=(s,e)=>sites.Show(loginButton,0,loginButton.Height);
+            loginButton.Disposed+=(s,e)=>sites.Dispose();
+            editable.Add(loginButton);
+            bypassDomestic=new CheckBox{Text="国内站点直连（抖音、小红书、快手、微博、B站）",Font=TextFont(8),BackColor=Color.Transparent};
+            tips.SetToolTip(bypassDomestic,"国内站点直连，海外站点使用上方代理。");
             networkCard.Controls.Add(bypassDomestic);
             proxy=TextAt(networkCard,"代理（可选）  http://127.0.0.1:7890");
             cookiesButton=ButtonAt(networkCard,"添加 Cookie 文件",22,100,160,34,false);
@@ -294,28 +350,29 @@ namespace LinkHarbor
                 float w=networkCard.Width/uiScale,h=networkCard.Height/uiScale;
                 bool tight=h<164;
                 Place(networkTitle,22,tight?8:14,90,27);Place(cookieLabel,118,tight?8:14,w-252,27);
-                Place(optional,w-126,tight?6:12,106,tight?30:32);
+                Place(loginButton,w-126,tight?6:12,106,tight?30:32);
                 Place(proxy.Parent,20,tight?40:51,w-40,tight?34:40);
                 // Preserve the outer margins and three gaps at the narrowest two-column layout.
-                float buttonScale=Math.Min(1f,(w-22-20-3*8)/(160+78+106+106));
-                float addWidth=160*buttonScale, actionWidth=106*buttonScale;
+                float buttonScale=Math.Min(1f,(w-22-20-3*8)/(144+94+106+106));
+                float addWidth=144*buttonScale, actionWidth=106*buttonScale;
                 float buttonTop=tight?80:100, buttonHeight=tight?30:34;
                 Place(cookiesButton,22,buttonTop,addWidth,buttonHeight);
-                Place(clearCookies,22+addWidth+8,buttonTop,78*buttonScale,buttonHeight);
+                Place(clearCookies,22+addWidth+8,buttonTop,94*buttonScale,buttonHeight);
                 Place(manage,w-20-2*actionWidth-8,buttonTop,actionWidth,buttonHeight);
                 Place(cookieHelp,w-20-actionWidth,buttonTop,actionWidth,buttonHeight);
+                bypassDomestic.Text=w<400?"国内站点直连（含快手、微博）":"国内站点直连（抖音、小红书、快手、微博、B站）";
                 Place(bypassDomestic,22,buttonTop+buttonHeight+6,w-44,22);
             };
-            cookiesButton.Click+=(s,e)=>{using(var picker=new OpenFileDialog{Title="添加 Netscape 格式 Cookie 文件（可多选）",Filter="Cookie 文本文件|*.txt|所有文件|*.*",Multiselect=true})if(picker.ShowDialog(this)==DialogResult.OK)AddCookieFiles(picker.FileNames);};
+            cookiesButton.Click+=(s,e)=>PickCookieFiles(this);
             tips.SetToolTip(clearCookies,"清除所有手动绑定的 Cookie 文件");
-            clearCookies.Click+=(s,e)=>ChangeCookieBindings(state=>state.UpdateCookieFiles(new string[0]));
+            ConfirmClear(clearCookies,()=>ChangeCookieBindings(state=>state.UpdateCookieFiles(new string[0])));
             EnableCookieDrop(networkCard);
             proxy.Leave+=(s,e)=>SaveSettings();
 
             footer=LabelAt(body,"本地保存  ·  原始画质  ·  自动合并音视频",2,0,600,24,8,Muted,false);
-            localBadge=LabelAt(body,"POWERED BY YT-DLP",0,0,180,24,7.5f,Muted,false);localBadge.Font=new Font("Segoe UI",7.5f);localBadge.TextAlign=ContentAlignment.MiddleRight;
-            log=new TextBox{Multiline=true,ReadOnly=true,ScrollBars=ScrollBars.Vertical,WordWrap=true,Font=new Font("Consolas",10),BackColor=Color.White,ForeColor=Ink,BorderStyle=BorderStyle.None,Dock=DockStyle.Fill,MaxLength=0};
-            editable.AddRange(new Control[]{url,clearLink,parse,mode,quality,videoCodec,browse,proxy,cookiesButton,manage,clearCookies,bypassDomestic});
+            localBadge=LabelAt(body,"POWERED BY YT-DLP",0,0,180,24,7.5f,Muted,false);localBadge.Font=TextFont(7.5f,family:"Segoe UI");localBadge.TextAlign=ContentAlignment.MiddleRight;
+            log=new TextBox{Multiline=true,ReadOnly=true,ScrollBars=ScrollBars.Vertical,WordWrap=true,Font=TextFont(10,family:"Consolas"),BackColor=Color.White,ForeColor=Ink,BorderStyle=BorderStyle.None,Dock=DockStyle.Fill,MaxLength=0};
+            editable.AddRange(new Control[]{url,paste,clearLink,parse,mode,quality,videoCodec,browse,proxy,cookiesButton,manage,clearCookies,bypassDomestic});
             LayoutShell();LayoutWorkspace();
             Shown+=(s,e)=>{ApplyCorners();LayoutShell();LayoutWorkspace();};
         }
@@ -323,7 +380,8 @@ namespace LinkHarbor
         async System.Threading.Tasks.Task AuthorizeSite(string site)
         {
             bool bilibili=site=="哔哩哔哩";
-            string url=site=="抖音"?"https://www.douyin.com/":site=="小红书"?"https://www.xiaohongshu.com/":"https://www.bilibili.com/";
+            string url=new Dictionary<string,string>{{"抖音","https://www.douyin.com/"},{"小红书","https://www.xiaohongshu.com/"},
+                {"快手","https://www.kuaishou.com/"},{"微博","https://weibo.com/"},{"哔哩哔哩","https://www.bilibili.com/"}}[site];
             try
             {
                 using(AppPaths.LockBrowserProfile())
@@ -353,7 +411,13 @@ namespace LinkHarbor
                 }
                 if(!IsDisposed)SetStatus(bilibili?"已保存 B 站 Cookie":"授权窗口已关闭","可以粘贴作品链接并解析。");
             }
-            catch(Exception ex){if(!IsDisposed){SetStatus("网页登录授权失败",ex.Message);MessageBox.Show(this,ex.Message,"网页登录授权");}}
+            catch(Exception ex)
+            {
+                if(IsDisposed)return;
+                SetStatus("网页登录授权失败",ex.Message);
+                AppendLog(site+" 网页登录授权失败："+ex.Message);
+                if(!closePending)MessageBox.Show(this,ex.Message,"网页登录授权");
+            }
         }
         SoftButton Rail(string icon,string title,int y)
         {
@@ -438,13 +502,16 @@ namespace LinkHarbor
                     throw new Exception("Control outside card: "+child.GetType().Name+" / "+child.Text);
             if(mode.Bounds.IntersectsWith(quality.Bounds)||quality.Bounds.IntersectsWith(videoCodec.Bounds)||download.Bounds.IntersectsWith(cancel.Bounds))
                 throw new Exception("Interactive controls overlap");
+            var inputs=inputCard.Controls.Cast<Control>().ToArray();
+            for(int i=0;i<inputs.Length;i++)
+                if(inputs.Skip(i+1).Any(c=>inputs[i].Bounds.IntersectsWith(c.Bounds)))throw new Exception("Input card controls overlap");
             var networkButtons=networkCard.Controls.OfType<Button>().ToArray();
             for(int i=0;i<networkButtons.Length;i++)
                 if(networkButtons.Skip(i+1).Any(b=>networkButtons[i].Bounds.IntersectsWith(b.Bounds)))
                     throw new Exception("Network card buttons overlap");
             if(networkCard.Controls.Cast<Control>().Any(c=>c!=cookieLabel && c.Visible && cookieLabel.Bounds.IntersectsWith(c.Bounds)))
                 throw new Exception("Cookie binding label overlaps another network card control");
-            if(bypassDomestic.Top<clearCookies.Bottom || bypassDomestic.Top-clearCookies.Bottom>S(8))
+            if(bypassDomestic.GetPreferredSize(Size.Empty).Width>bypassDomestic.Width || bypassDomestic.Top<clearCookies.Bottom || bypassDomestic.Top-clearCookies.Bottom>S(8))
                 throw new Exception("Domestic direct connection checkbox misplaced");
             if(helpNav.Top<topbar.Bottom||helpNav.Bottom>surface.Height)throw new Exception("Sidebar help outside window");
             if(Region==null||Region.IsVisible(0,0))throw new Exception("Rounded window region missing");
@@ -489,16 +556,29 @@ namespace LinkHarbor
             if(workflow==null)return;
             workflow.Step=batchPhase=="download"||title.Contains("下载")||title.Contains("合并")||title.Contains("处理")?2:batchPhase=="parse"||title.Contains("解析")?1:media==null?0:1;workflow.Invalidate();
         }
-        void OpenFolder(){try{Directory.CreateDirectory(folder.Text);System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("explorer.exe",Arguments.Quote(folder.Text)){UseShellExecute=true});}catch(Exception ex){SetError(ex.Message);}}
+        void PlayCompleted(object sender,EventArgs e){if(!busy)OpenMedia(completedFile);}
         void ShowLog()
         {
             var area=Screen.FromControl(this).WorkingArea;
             var size=new Size(Math.Min(area.Width,Math.Max(S(850),Width)),Math.Min(area.Height,S(520)));
-            using(var viewer=new Form{Text="拾链 · 任务日志",Size=size,AutoScaleMode=AutoScaleMode.None,StartPosition=FormStartPosition.CenterParent,Font=Font,BackColor=Theme.Surface,Padding=new Padding(S(22))})
+            using(var viewer=new Form{Text="拾链 · 任务日志",Size=size,AutoScaleMode=AutoScaleMode.None,StartPosition=FormStartPosition.CenterParent,Font=Font,Icon=Icon,BackColor=Theme.Surface,Padding=new Padding(S(22))})
             {
                 var title=new Label{Text="任务日志",Dock=DockStyle.Top,Height=S(52),Font=TextFont(17,true),ForeColor=Ink};
-                var close= new SoftButton{Text="关闭",Dock=DockStyle.Bottom,Height=S(40),Font=TextFont(10),Primary=true};close.Click+=(s,e)=>viewer.Close();
-                viewer.Controls.Add(log);viewer.Controls.Add(title);viewer.Controls.Add(close);
+                viewer.MinimumSize=new Size(S(440),S(240));
+                var bar=new Panel{Dock=DockStyle.Bottom,Height=S(46)};
+                var copy=ButtonAt(bar,"复制全部日志",0,6,128,38,false);
+                var clear=ButtonAt(bar,"清空日志",136,6,94,38,false);
+                var close=ButtonAt(bar,"关闭",0,6,100,38,true);close.Click+=(s,e)=>viewer.Close();
+                bar.Resize+=(s,e)=>Place(close,bar.ClientSize.Width/uiScale-100,6,100,38);
+                viewer.CancelButton=close;
+                var timer=new Timer{Interval=1500};
+                timer.Tick+=(s,e)=>{timer.Stop();copy.Text="复制全部日志";};
+                copy.Click+=(s,e)=>{if(CopyText(log.Text)){copy.Text="已复制 ✓";timer.Stop();timer.Start();}};
+                clear.Click+=(s,e)=>log.Clear();
+                EventHandler update=(s,e)=>copy.Enabled=clear.Enabled=log.TextLength>0;
+                log.TextChanged+=update;update(null,EventArgs.Empty);
+                viewer.Disposed+=(s,e)=>{timer.Dispose();log.TextChanged-=update;};
+                viewer.Controls.Add(log);viewer.Controls.Add(title);viewer.Controls.Add(bar);
                 viewer.Load+=(s,e)=>{
                     int lines=log.GetLineFromCharIndex(log.TextLength)+1;
                     int needed=viewer.Height-log.ClientSize.Height+lines*log.Font.Height+S(8);
@@ -518,7 +598,7 @@ namespace LinkHarbor
         }
         Form CreateNetworkHelp()
         {
-            var dialog=new Form{Text="拾链 · 网络与登录帮助",ClientSize=new Size(S(650),S(480)),AutoScaleMode=AutoScaleMode.None,StartPosition=FormStartPosition.CenterParent,BackColor=Theme.Surface,Font=Font,FormBorderStyle=FormBorderStyle.FixedDialog,MaximizeBox=false,MinimizeBox=false};
+            var dialog=new Form{Text="拾链 · 网络与登录帮助",ClientSize=new Size(S(650),S(480)),AutoScaleMode=AutoScaleMode.None,StartPosition=FormStartPosition.CenterParent,BackColor=Theme.Surface,Font=Font,Icon=Icon,FormBorderStyle=FormBorderStyle.FixedDialog,MaximizeBox=false,MinimizeBox=false};
             LabelAt(dialog,"网络与登录帮助",28,22,590,38,20,Ink,true);
             var proxyTab=ButtonAt(dialog,"代理地址与端口",28,77,174,38,true,"network");
             var cookieTab=ButtonAt(dialog,"Cookie 文件",214,77,154,38,false);
@@ -554,7 +634,7 @@ namespace LinkHarbor
             };
             proxyTab.Click+=(s,e)=>select(0);cookieTab.Click+=(s,e)=>select(1);browserTab.Click+=(s,e)=>select(2);
             extension.Click+=(s,e)=>select(2);
-            var done=ButtonAt(dialog,"知道了",482,434,140,34,true);done.Click+=(s,e)=>dialog.Close();
+            var done=ButtonAt(dialog,"知道了",482,434,140,34,true);dialog.CancelButton=done;done.Click+=(s,e)=>dialog.Close();
             select(0);return dialog;
         }
         void OpenHelpLink(Form owner,string address)
@@ -565,11 +645,12 @@ namespace LinkHarbor
         void ShowHelp(){using(var dialog=CreateUsageHelp())dialog.ShowDialog(this);}
         Form CreateUsageHelp()
         {
-            var dialog=new Form{Text="拾链 " + AppInfo.DisplayVersion + " · 注意与使用说明",ClientSize=new Size(S(650),S(690)),AutoScaleMode=AutoScaleMode.None,StartPosition=FormStartPosition.CenterParent,BackColor=Theme.Surface,Font=Font,FormBorderStyle=FormBorderStyle.FixedDialog,MaximizeBox=false,MinimizeBox=false};
-            LabelAt(dialog,"注意 · 支持平台与使用说明",28,22,594,38,20,Ink,true);
-            LabelAt(dialog,"输入多个链接 → 点击解析 → 统一选择画质或音频 → 并行下载",30,72,590,28,10,Muted,false);
-            LabelAt(dialog,"常见支持平台",30,116,590,28,12,Ink,true);
-            var platforms=LabelAt(dialog,"国内视频：B站（哔哩哔哩）、AcFun、优酷、爱奇艺\r\n短视频与社交：抖音、小红书、微博、TikTok\r\n海外视频：YouTube（含 Shorts）、Vimeo、Dailymotion、Niconico\r\n社交视频：X / Twitter、Facebook、Instagram、Reddit\r\n回放与片段：Twitch",30,154,590,122,10,Ink,false);
+            var dialog=new Form{Text="拾链 " + AppInfo.DisplayVersion + " · 注意与使用说明",ClientSize=new Size(S(650),S(690)),AutoScaleMode=AutoScaleMode.None,StartPosition=FormStartPosition.CenterParent,BackColor=Theme.Surface,Font=Font,Icon=Icon,FormBorderStyle=FormBorderStyle.FixedDialog,MaximizeBox=false,MinimizeBox=false};
+            LabelAt(dialog,"注意 · 下载与版权",28,22,594,38,20,Ink,true);
+            var rights=LabelAt(dialog,"拾链优先保存站点提供的播放流。源视频画面中已有的水印会保留。\r\n请仅保存有权下载的内容，遵守平台规则，保留作者署名和版权标识。\r\n即使视频没有水印，转载、剪辑发布或商用前也须确认相应权利。",30,72,590,66,10,Ink,false);
+            rights.AutoEllipsis=false;
+            LabelAt(dialog,"常见支持平台",30,148,590,28,12,Ink,true);
+            var platforms=LabelAt(dialog,"国内视频：B站（哔哩哔哩）、AcFun、优酷、爱奇艺\r\n短视频与社交：抖音、小红书、快手、微博、TikTok\r\n海外视频：YouTube（含 Shorts）、Vimeo、Dailymotion、Niconico\r\n社交视频：X / Twitter、Facebook、Instagram、Reddit\r\n回放与片段：Twitch",30,182,590,102,10,Ink,false);
             platforms.AutoEllipsis=false;
             LabelAt(dialog,"使用前请注意",30,292,590,28,12,Ink,true);
             var notes=LabelAt(dialog,"• 用回车换行、英文 ; 或中文 ； 分隔链接；回车仅换行，点击按钮解析。\r\n• 最多 3 项并行，其余自动排队；画质、音频、保存位置统一应用。\r\n• 左侧下载图标打开任务弹窗，查看进度、速度、失败原因和保存位置。\r\n• 总进度按任务平均估算，含合并与保存；失败任务不会算作完成。\r\n• 关闭任务弹窗不停止下载；“取消全部”会停止运行及排队任务。\r\n• 重复链接自动忽略；不处理合集、频道或正在直播的内容。\r\n• 可混合多个站点下载，拾链按链接匹配已绑定的 Cookie 文件。\r\n• 平台未逐一实测；网站改版、账号权限、地区和 DRM 可能影响下载。\r\n• 默认保存到"+(AppPaths.Installed?"用户视频目录中的“拾链”文件夹":"工具旁的“下载”文件夹")+"；批量文件名附短标识以避免重名。",30,330,590,195,9.5f,Muted,false);
@@ -579,21 +660,22 @@ namespace LinkHarbor
             var sites=ButtonAt(dialog,"查看官方完整列表",28,640,190,34,false);
             sites.Click+=(s,e)=>OpenHelpLink(dialog,"https://github.com/yt-dlp/yt-dlp/blob/master/supportedsites.md");
             var author=ButtonAt(dialog,"作者网站",232,640,150,34,false);author.Click+=(s,e)=>OpenHelpLink(dialog,"https://xueluo.online");
-            var done=ButtonAt(dialog,"知道了",482,640,140,34,true);done.Click+=(s,e)=>dialog.Close();
+            var done=ButtonAt(dialog,"知道了",482,640,140,34,true);dialog.CancelButton=done;done.Click+=(s,e)=>dialog.Close();
             return dialog;
         }
-        void ShowNote(string heading,string text,bool extension)
-        {
-            using(var dialog=new Form{Text="拾链 · "+heading,ClientSize=new Size(S(550),S(400)),StartPosition=FormStartPosition.CenterParent,BackColor=Theme.Surface,Font=Font,FormBorderStyle=FormBorderStyle.FixedDialog,MaximizeBox=false,MinimizeBox=false})
-            {
-                LabelAt(dialog,heading,28,24,495,40,20,Ink,true);LabelAt(dialog,text,30,83,490,245,10,Muted,false);
-                var done=ButtonAt(dialog,"知道了",380,344,140,38,true);done.Click+=(s,e)=>dialog.Close();
-                if(extension){var visit=ButtonAt(dialog,"打开扩展页面",28,344,180,38,false);visit.Click+=(s,e)=>{try{System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("https://chromewebstore.google.com/detail/get-cookiestxt-locally/cclelndahbckbenkjhflpdbgdldlbecc"){UseShellExecute=true});}catch(Exception ex){MessageBox.Show(dialog,ex.Message);}};}
-                dialog.ShowDialog(this);
-            }
-        }
         void ToggleMaximize(){WindowState=WindowState==FormWindowState.Maximized?FormWindowState.Normal:FormWindowState.Maximized;}
-        void DragWindow(object sender,MouseEventArgs e){if(e.Button==MouseButtons.Left){ReleaseCapture();SendMessage(Handle,0xA1,(IntPtr)2,IntPtr.Zero);}}
+        Point? dragOrigin;
+        void DragWindow(object sender,MouseEventArgs e)
+        {
+            if(e.Button==MouseButtons.Left)dragOrigin=Cursor.Position;
+        }
+        void ContinueWindowDrag(object sender,MouseEventArgs e)
+        {
+            if(!dragOrigin.HasValue || e.Button!=MouseButtons.Left)return;
+            var point=Cursor.Position;var origin=dragOrigin.Value;
+            if(Math.Abs(point.X-origin.X)<SystemInformation.DragSize.Width/2 && Math.Abs(point.Y-origin.Y)<SystemInformation.DragSize.Height/2)return;
+            dragOrigin=null;ReleaseCapture();SendMessage(Handle,0xA1,(IntPtr)2,IntPtr.Zero);
+        }
         protected override void WndProc(ref Message m)
         {
             if(m.Msg==0x84&&WindowState==FormWindowState.Normal)

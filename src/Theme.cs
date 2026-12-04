@@ -8,6 +8,20 @@ namespace LinkHarbor
     static class Theme
     {
         public static readonly Color Ink = ColorTranslator.FromHtml("#202832"), Muted = ColorTranslator.FromHtml("#74808D"), Blue = ColorTranslator.FromHtml("#2449ED"), Border = ColorTranslator.FromHtml("#E3E8ED"), Surface = ColorTranslator.FromHtml("#F7FAFC");
+        public static readonly Color HoverBorder=Color.FromArgb(166,184,205);
+        public static void EnableDrop(Control control, DragEventHandler enter, DragEventHandler drop)
+        {
+            control.AllowDrop=true;
+            control.DragEnter+=enter;
+            control.DragDrop+=drop;
+            foreach(Control child in control.Controls)EnableDrop(child,enter,drop);
+        }
+        public static string DroppedFolder(DragEventArgs e)
+        {
+            var paths=e.Data==null?null:e.Data.GetData(DataFormats.FileDrop,false) as string[];
+            return (e.AllowedEffect & DragDropEffects.Copy)!=0 && paths!=null && paths.Length==1 &&
+                System.IO.Directory.Exists(paths[0]) ? paths[0] : null;
+        }
         public static GraphicsPath Round(RectangleF r, float radius)
         {
             var p = new GraphicsPath(); float d = Math.Min(radius * 2, Math.Min(r.Width, r.Height));
@@ -21,8 +35,57 @@ namespace LinkHarbor
         {
             using (var p = new GraphicsPath()) { p.AddEllipse(rect); using (var b = new PathGradientBrush(p)) { b.CenterColor = color; b.SurroundColors = new[] { Color.FromArgb(0, color) }; g.FillPath(b, p); } }
         }
+        // One square design space for Explorer, the taskbar and the in-app mark.
+        public static void DrawBrandMark(Graphics g, RectangleF bounds, int pixelSize)
+        {
+            var state = g.Save();
+            g.TranslateTransform(bounds.X, bounds.Y);
+            g.ScaleTransform(bounds.Width / 256f, bounds.Height / 256f);
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            DrawBrandLink(g, 83, 125, pixelSize);
+            DrawBrandLink(g, 172, 129, pixelSize);
+            g.Restore(state);
+        }
+        static GraphicsPath Capsule(float cx, float cy, float radius)
+        {
+            const float halfSpan = 38;
+            var path = Round(new RectangleF(cx-halfSpan-radius, cy-radius, 2*(halfSpan+radius), 2*radius), radius);
+            using (var rotation = new Matrix())
+            {
+                rotation.RotateAt(-34, new PointF(cx,cy));
+                path.Transform(rotation);
+            }
+            return path;
+        }
+        static void DrawBrandLink(Graphics g, float cx, float cy, int pixelSize)
+        {
+            bool small = pixelSize <= 32;
+            using (var band = Capsule(cx,cy,small ? 44 : 42))
+            using (var hole = Capsule(cx,cy,21))
+            using (var face = new LinearGradientBrush(new PointF(cx-45,cy-60),new PointF(cx+40,cy+44),Color.White,Blue))
+            {
+                band.AddPath(hole,false);
+                face.InterpolationColors = new ColorBlend {
+                    Positions = new[]{0f,.34f,.65f,1f},
+                    Colors = new[]{Color.FromArgb(187,211,255),Color.FromArgb(131,163,255),Color.FromArgb(72,108,242),Color.FromArgb(38,65,210)}
+                };
+                var side = g.Save();
+                g.TranslateTransform(1.5f,small ? 2 : 3.5f);
+                using (var edge = new SolidBrush(Color.FromArgb(47,69,175))) g.FillPath(edge,band);
+                g.Restore(side);
+                g.FillPath(face,band);
+                if (!small)
+                {
+                    using (var rim = Capsule(cx-2,cy-3,34))
+                    using (var light = new LinearGradientBrush(new PointF(cx-48,cy-40),new PointF(cx+45,cy+55),
+                        Color.FromArgb(210,235,247,255),Color.FromArgb(55,174,199,255)))
+                    using (var pen = new Pen(light,1.7f)) g.DrawPath(pen,rim);
+                }
+            }
+        }
         public static void Icon(Graphics g, string name, RectangleF rect, Color color)
         {
+            if (name == "link") { DrawBrandMark(g,rect,(int)rect.Width); return; }
             var state = g.Save(); g.TranslateTransform(rect.X, rect.Y); g.ScaleTransform(rect.Width / 24, rect.Height / 24); g.SmoothingMode = SmoothingMode.AntiAlias;
             using (var p = new Pen(color, 1.65f) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round })
             {
@@ -31,12 +94,12 @@ namespace LinkHarbor
                 else if (name == "download") { g.DrawLine(p,12,3,12,15); g.DrawLines(p,new[] {new PointF(7,10),new PointF(12,15),new PointF(17,10)}); g.DrawLines(p,new[] {new PointF(4,16),new PointF(4,21),new PointF(20,21),new PointF(20,16)}); }
                 else if (name == "network") { g.DrawEllipse(p,3,3,18,18); g.DrawEllipse(p,8,3,8,18); g.DrawLine(p,3,12,21,12); }
                 else if (name == "log") { g.DrawRectangle(p,5,3,14,18); g.DrawLine(p,9,8,15,8); g.DrawLine(p,9,12,15,12); g.DrawLine(p,9,16,13,16); }
-                else if (name == "link") { g.DrawArc(p,3,8,13,9,65,280); g.DrawArc(p,9,5,13,9,245,280); g.DrawLine(p,9,14,16,10); }
                 else if (name == "play") { g.DrawEllipse(p,2,2,20,20); g.DrawPolygon(p,new[] {new PointF(10,7),new PointF(17,12),new PointF(10,17)}); }
                 else if (name == "check") g.DrawLines(p,new[] {new PointF(5,12),new PointF(10,17),new PointF(19,7)});
                 else if (name == "arrow") { g.DrawLine(p,5,12,19,12); g.DrawLines(p,new[] {new PointF(14,7),new PointF(19,12),new PointF(14,17)}); }
                 else if (name == "close") { g.DrawLine(p,7,7,17,17); g.DrawLine(p,17,7,7,17); }
                 else if (name == "min") g.DrawLine(p,6,15,18,15);
+                else if (name == "restore") { g.DrawRectangle(p,5,9,10,10); g.DrawLines(p,new[]{new PointF(9,7),new PointF(9,5),new PointF(19,5),new PointF(19,15),new PointF(17,15)}); }
                 else if (name == "max") g.DrawRectangle(p,6,6,12,12);
                 else if (name == "help") { g.DrawEllipse(p,3,3,18,18); g.DrawArc(p,9,7,6,6,180,240); g.DrawLine(p,12,12,12,14); g.DrawEllipse(p,11.5f,17,1,1); }
             }
@@ -58,6 +121,18 @@ namespace LinkHarbor
     sealed class Card : Panel
     {
         public int Radius = 25;
+        public bool InteractiveBorder { get; set; }
+        protected override void OnControlAdded(ControlEventArgs e)
+        {
+            base.OnControlAdded(e);
+            if(!InteractiveBorder)return;
+            e.Control.MouseEnter+=(s,a)=>Invalidate();
+            e.Control.MouseLeave+=(s,a)=>Invalidate();
+            e.Control.GotFocus+=(s,a)=>Invalidate();
+            e.Control.LostFocus+=(s,a)=>Invalidate();
+        }
+        protected override void OnMouseEnter(EventArgs e){base.OnMouseEnter(e);if(InteractiveBorder)Invalidate();}
+        protected override void OnMouseLeave(EventArgs e){base.OnMouseLeave(e);if(InteractiveBorder)Invalidate();}
         public Color FillColor = Color.FromArgb(244,248,250);
         public Card() { DoubleBuffered = true; BackColor = Color.Transparent; }
         protected override void OnPaint(PaintEventArgs e)
@@ -65,12 +140,16 @@ namespace LinkHarbor
             base.OnPaint(e); float scale = e.Graphics.DpiX / 96f; e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
             var r = new RectangleF(1,1,Width-3,Height-4);
             Theme.Fill(e.Graphics,new RectangleF(1,3,Width-3,Height-4),Radius*scale,Color.FromArgb(12,119,138,161));
-            Theme.Fill(e.Graphics,r,Radius*scale,FillColor); Theme.Line(e.Graphics,r,Radius*scale,Color.FromArgb(215,255,255,255),1);
+            Theme.Fill(e.Graphics,r,Radius*scale,FillColor);
+            Color border=Color.FromArgb(215,255,255,255);
+            if(InteractiveBorder)border=ContainsFocus ? Theme.Blue : ClientRectangle.Contains(PointToClient(Cursor.Position)) ? Theme.HoverBorder : Theme.Border;
+            Theme.Line(e.Graphics,r,Radius*scale,border,InteractiveBorder && ContainsFocus ? 1.5f*scale : 1);
         }
     }
     sealed class SoftButton : Button
     {
-        public bool Primary, Selected;
+        public bool Primary;
+        public bool Selected { get; set; }
         public string Symbol;
         bool hover, pressed;
         public SoftButton()
@@ -106,7 +185,7 @@ namespace LinkHarbor
             var rect = new RectangleF(1,1,Width-3,Height-3);
             Theme.Fill(e.Graphics,rect,Height/2f,fill); Theme.Line(e.Graphics,rect,Height/2f,active ? Color.FromArgb(20,Theme.Blue) : Theme.Border,scale);
             Color foreground = !Enabled ? Color.FromArgb(137,150,174) : active ? Color.White : Theme.Ink;
-            int icon = (int)(20*scale), gap = (int)(8*scale);
+            int icon = Symbol=="link" ? (int)(Math.Min(Width,Height)*.81f) : (int)(20*scale), gap = (int)(8*scale);
             if (!String.IsNullOrEmpty(Symbol) && String.IsNullOrEmpty(Text)) Theme.Icon(e.Graphics,Symbol,new RectangleF((Width-icon)/2f,(Height-icon)/2f,icon,icon),foreground);
             else
             {
@@ -135,7 +214,7 @@ namespace LinkHarbor
     }
     sealed class WorkflowStrip : Control
     {
-        public int Step;
+        public int Step { get; set; }
         public WorkflowStrip() { DoubleBuffered=true; SetStyle(ControlStyles.SupportsTransparentBackColor,true); BackColor=Color.Transparent; }
         protected override void OnPaint(PaintEventArgs e)
         {

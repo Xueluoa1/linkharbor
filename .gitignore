@@ -4,6 +4,11 @@
 !/tools/douyin.cjs
 !/tools/xiaohongshu.cjs
 !/tools/browser-media.cjs
+!/tools/kuaishou.cjs
+!/tools/weibo.cjs
+!/tools/gallery-sites.cjs
+!/tools/media-assets.cjs
+!/tools/asset-transfer.cjs
 /data/browser-profile/
 !/tools/*-LICENSE.txt
 !/tools/SHA256SUMS.txt
@@ -11,6 +16,7 @@
 # Generated output and downloaded media.
 /build/
 /dist/
+/output/
 /下载/
 /test-output/
 bin/

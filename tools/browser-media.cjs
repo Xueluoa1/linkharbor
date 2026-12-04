@@ -9,6 +9,7 @@ function domainMatches(host, domains) {
 }
 function safeMedia(value, domains) {
     try {
+        if(typeof value!=='string' || /[\x00-\x20\x7f\\]/.test(value))return null;
         const u = new URL(value);
         return u.protocol === 'https:' && !u.username && !u.password && domainMatches(u.hostname,domains) ? u.href : null;
     } catch { return null; }
@@ -20,7 +21,7 @@ function importedCookies(text, site) {
         if (httpOnly) line=line.slice(10);
         if (!line || line.startsWith('#')) continue;
         const [domain,subdomains,pathname,secure,expiry,name,value]=line.split('\t');
-        if (!domain || !domainMatches(domain.replace(/^\./,''),[site]) || !name || value===undefined ||
+        if (!domain || !domainMatches(domain.replace(/^\./,''),Array.isArray(site)?site:[site]) || !name || value===undefined ||
             !pathname?.startsWith('/') || /[\r\n\0]/.test(name+value)) continue;
         const host=domain.replace(/^\./,'');
         const c={name,value,path:pathname,httpOnly,secure:secure==='TRUE',url:'https://'+host+pathname};
@@ -89,7 +90,7 @@ async function withBrowser(exe,profile,proxy,deadline,inspect) {
     // Use the debugging pipe inherited by this process. No listening port, stale port file or attachment to another window.
     const flags=['--headless=new','--no-first-run','--no-default-browser-check','--disable-extensions','--disable-background-mode',
         '--remote-debugging-pipe','--autoplay-policy=no-user-gesture-required','--mute-audio','--window-size=1280,800',
-        '--user-data-dir='+profile,proxy?'--proxy-server='+proxy:'--no-proxy-server','about:blank'];
+        '--user-data-dir='+profile,proxy?'--proxy-server='+proxy.replace(/^socks5h:/i,'socks5:'):'--no-proxy-server','about:blank'];
     const child=spawn(exe,flags,{stdio:['ignore','ignore','ignore','pipe','pipe'],windowsHide:true});
     const pending=new Map();
     let sequence=0,sessionId,buffer=Buffer.alloc(0),startup=true,closed=false,finished=false,onEvent;
@@ -158,9 +159,10 @@ async function configurePage(command) {
 async function visit(site,url,exe,profile,proxy,cookies,deadline) {
     return withBrowser(exe,profile,proxy,deadline,async function inspect(command,listen,active){
         const responses=new Set(), candidates=new Map();
+        const followIds=Boolean(site.short?.(url));
         let currentId=site.id(url),firstFailure='';
         listen(async ({method,params:p})=>{
-            if(method==='Page.frameNavigated' && !p.frame.parentId && !currentId) currentId=site.id(p.frame.url);
+            if(method==='Page.frameNavigated' && !p.frame.parentId && (!currentId||followIds)) currentId=site.id(p.frame.url)||currentId;
             if(method==='Network.responseReceived' && site.response(p.response.url)) {
                 if(p.response.status===200) responses.add(p.requestId);
                 else firstFailure='作品详情接口返回 HTTP '+p.response.status+'。';
@@ -170,7 +172,9 @@ async function visit(site,url,exe,profile,proxy,cookies,deadline) {
                 try {const r=await command('Network.getResponseBody',{requestId:p.requestId});
                     json=JSON.parse(r.base64Encoded?Buffer.from(r.body,'base64').toString('utf8'):r.body);
                 } catch {return;}
-                for(const item of site.items(json)) if(item && site.key(item)) candidates.set(site.key(item),item);
+                for(const item of site.items(json)) if(item) {
+                    for(const id of (site.keys?site.keys(item):[site.key(item)]))if(id)candidates.set(id,item);
+                }
                 if(!candidates.size) firstFailure=site.apiError(json)||firstFailure;
             }
         });
@@ -185,15 +189,24 @@ async function visit(site,url,exe,profile,proxy,cookies,deadline) {
         while(active()) {
             let snap;
             try{
-                const expression='('+site.snapshot.toString()+')('+JSON.stringify(currentId)+')';
+                const expression=site.expression?site.expression(currentId):'('+site.snapshot.toString()+')('+JSON.stringify(currentId)+')';
                 snap=(await command('Runtime.evaluate',{expression,returnByValue:true})).result.value;
             }catch{ /* Redirects replace the JavaScript context. */ }
             if(snap && site.owns(snap.url)){
-                currentId=currentId||site.id(snap.url);
-                const candidate=candidates.get(currentId) || (snap.item && site.key(snap.item)===currentId?snap.item:null);
+                const canonical=site.id(snap.canonical||'');
+                const pageId=site.id(snap.url);
+                if(followIds){
+                    const landingId=site.short(snap.url)?canonical||pageId:pageId||canonical;
+                    currentId=landingId||currentId;
+                }else currentId=currentId||pageId||canonical;
+                if(snap.blocked)throw Error(snap.blocked);
+                const pageItems=site.pageItems?site.pageItems(snap,currentId):[snap.item];
+                const candidate=candidates.get(currentId) || pageItems.find(item=>item &&
+                    (site.keys?site.keys(item):[site.key(item)]).includes(currentId));
                 if(candidate) {
                     const info=site.info(candidate,currentId,ua,snap.video);
-                    const urls=info.formats.map(f=>f.url);
+                    await site.finalize?.(info,{proxy,ua});
+                    const urls=[...new Set([...info.formats,...(info._linkharbor_assets||[])].map(f=>f.url))];
                     const jar=cookieJar((await command('Network.getCookies',{urls})).cookies,urls);
                     if(jar)info._linkharbor_cookie_jar=jar;
                     return info;
@@ -227,4 +240,4 @@ if(require.main===module){
         exportCookies(...args).catch(e=>{console.error(e.message);process.exitCode=1;});
     else {console.error('缺少 B 站网页登录授权参数。');process.exitCode=1;}
 }
-module.exports={domainMatches,safeMedia,importedCookies,cookieJar,configurePage,saveBilibiliCookies,resolve,cli};
+module.exports={domainMatches,safeMedia,importedCookies,cookieJar,configurePage,saveBilibiliCookies,resolve,cli,withBrowser,browserPaths};

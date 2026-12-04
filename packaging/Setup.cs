@@ -16,6 +16,12 @@ namespace LinkHarbor
     internal static class SetupProgram
     {
         [DllImport("user32.dll")] static extern bool SetProcessDPIAware();
+#if ISOLATED_INSTALL_TEST
+        internal const string ProductGuid="{4988BEC3-C897-42CB-B405-5BCBD73BE755}", ShortcutName="拾链安装回归测试";
+#else
+        internal const string ProductGuid="{B275D277-6BCF-4786-BD58-F9696BDD7F05}", ShortcutName="拾链";
+#endif
+        internal const string UninstallKey=@"Software\Microsoft\Windows\CurrentVersion\Uninstall\"+ProductGuid+"_is1";
         internal static string Preview, SilentDirectory;
         internal static bool Desktop = true;
         [STAThread] static void Main(string[] args)
@@ -56,21 +62,28 @@ namespace LinkHarbor
             Icon = Icon.ExtractAssociatedIcon(Assembly.GetExecutingAssembly().Location);
             using (var round = Theme.Round(new RectangleF(0,0,Width,Height), S(24))) Region = new Region(round);
             surface.Dock = DockStyle.Fill; Controls.Add(surface);
-            surface.MouseDown += delegate(object sender, MouseEventArgs e) { if (e.Button == MouseButtons.Left) { ReleaseCapture(); SendMessage(Handle, 0xA1, (IntPtr)2, IntPtr.Zero); } };
+            surface.MouseDown += DragWindow;
             surface.Paint += delegate(object sender, PaintEventArgs e) {
                 e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
                 Theme.Line(e.Graphics, new RectangleF(0.5f,0.5f,Width-1,Height-1), S(24), Color.White, 1);
                 using (var p = new Pen(Color.FromArgb(200,255,255,255))) e.Graphics.DrawLine(p,0,S(342),Width,S(342));
             };
             var logo = new LinkSculpture(); Put(surface,logo,165,31,76,47);
-            TextAt(surface,"拾链",249,28,90,37,21,Theme.Ink,FontStyle.Bold);
-            TextAt(surface,AppInfo.DisplayVersion,250,66,85,20,9,Theme.Muted,FontStyle.Regular);
+            logo.MouseDown+=DragWindow;
+            TextAt(surface,"拾链",249,28,90,37,21,Theme.Ink,FontStyle.Bold).MouseDown+=DragWindow;
+            TextAt(surface,AppInfo.DisplayVersion,250,66,85,20,9,Theme.Muted,FontStyle.Regular).MouseDown+=DragWindow;
+            var minimize=new SoftButton{Symbol="min",AccessibleName="最小化"};
+            var close=new SoftButton{Symbol="close",AccessibleName="关闭"};
+            Put(surface,minimize,397,12,30,30);Put(surface,close,435,12,30,30);
+            minimize.Click+=(s,e)=>WindowState=FormWindowState.Minimized;close.Click+=(s,e)=>Close();
             Put(surface,settings,30,129,420,123); settings.BackColor = Color.Transparent;
             TextAt(settings,"安装位置",0,0,200,22,10,Theme.Ink,FontStyle.Regular);
-            var box = new Card { Radius = 12, FillColor = Color.White }; Put(settings,box,0,28,344,40);
+            var box = new Card { Radius = 12, FillColor = Color.White, InteractiveBorder=true }; Put(settings,box,0,28,344,40);
             folder.BorderStyle = BorderStyle.None; folder.Font = new Font("Microsoft YaHei UI",9);
             Put(box,folder,13,11,318,24); folder.AccessibleName = "安装位置";
             folder.Text = PreviousDirectory();
+            Theme.EnableDrop(box,(s,e)=>e.Effect=!busy && Theme.DroppedFolder(e)!=null?DragDropEffects.Copy:DragDropEffects.None,
+                (s,e)=>{var path=Theme.DroppedFolder(e);if(!busy && path!=null)folder.Text=path;});
             var browse = new SoftButton { Text = "浏览…", Font = new Font("Microsoft YaHei UI",9) }; Put(settings,browse,352,28,68,40);
             browse.Click += delegate { using (var d = new FolderBrowserDialog { Description = "选择拾链安装文件夹", SelectedPath = folder.Text, ShowNewFolderButton = true }) { if (d.ShowDialog(this) == DialogResult.OK) folder.Text = d.SelectedPath; } };
             desktop.Text = "创建桌面快捷方式"; desktop.Checked = SetupProgram.Desktop; desktop.ForeColor = Theme.Muted;
@@ -101,11 +114,16 @@ namespace LinkHarbor
         }
         [DllImport("user32.dll")] static extern bool ReleaseCapture();
         [DllImport("user32.dll")] static extern IntPtr SendMessage(IntPtr hwnd, int msg, IntPtr w, IntPtr l);
+        void DragWindow(object sender,MouseEventArgs e)
+        {
+            if(e.Button!=MouseButtons.Left)return;
+            ReleaseCapture();SendMessage(Handle,0xA1,(IntPtr)2,IntPtr.Zero);
+        }
         int S(int n) { return (int)Math.Round(n*scale); }
         void Put(Control parent, Control child, int x, int y, int w, int h) { child.SetBounds(S(x),S(y),S(w),S(h)); parent.Controls.Add(child); }
         Label TextAt(Control parent,string text,int x,int y,int w,int h,float size,Color color,FontStyle style) { var l = new Label { Text = text, Font = new Font("Microsoft YaHei UI",size,style), ForeColor = color, BackColor = Color.Transparent }; Put(parent,l,x,y,w,h); return l; }
         static string PreviousDirectory() {
-            using (var k = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Uninstall\{B275D277-6BCF-4786-BD58-F9696BDD7F05}_is1")) {
+            using (var k = Registry.CurrentUser.OpenSubKey(SetupProgram.UninstallKey)) {
                 var path = k == null ? null : k.GetValue("InstallLocation") as string;
                 if (!String.IsNullOrWhiteSpace(path)) return path.TrimEnd('\\');
             }
@@ -114,7 +132,7 @@ namespace LinkHarbor
         void ValidateDestination() {
             destination = Path.GetFullPath(folder.Text.Trim()).TrimEnd('\\');
             if (!Path.IsPathRooted(folder.Text.Trim()) || destination.TrimEnd('\\') == Path.GetPathRoot(destination).TrimEnd('\\') || destination.StartsWith(@"\\") || destination.Contains("\"")) throw new IOException("请选择本机磁盘中的独立文件夹。 ");
-            using (var key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Uninstall\{B275D277-6BCF-4786-BD58-F9696BDD7F05}_is1")) {
+            using (var key = Registry.CurrentUser.OpenSubKey(SetupProgram.UninstallKey)) {
                 string previous = key == null ? null : key.GetValue("InstallLocation") as string;
                 if (!String.IsNullOrEmpty(previous) && !String.Equals(Path.GetFullPath(previous).TrimEnd('\\'),destination,StringComparison.OrdinalIgnoreCase)) throw new IOException("已安装拾链。升级请使用原目录；如需更换位置，请先在 Windows 设置中卸载原安装。");
             }

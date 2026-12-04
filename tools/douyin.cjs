@@ -1,12 +1,13 @@
 'use strict';
 const {domainMatches,safeMedia,cli}=require('./browser-media.cjs');
 const sites=['douyin.com','iesdouyin.com'];
-const cdns=[...sites,'douyinvod.com','douyinpic.com','bytecdn.cn','zjcdn.com','byteimg.com','amemv.com','snssdk.com'];
+const {asset,networks}=require('./media-assets.cjs');
+const cdns=networks.douyin;
 function owns(raw){try{const u=new URL(raw);return ['https:','http:'].includes(u.protocol)&&domainMatches(u.hostname,sites)&&!u.username&&!u.password;}catch{return false;}}
 function id(raw){
     if(!owns(raw))return '';
     const u=new URL(raw);
-    const value=u.searchParams.get('modal_id')||u.pathname.match(/\/(?:video|note|slides)\/(\d+)(?:\/|$)/)?.[1]||'';
+    const value=u.searchParams.get('modal_id')||u.pathname.match(/\/(?:share\/)?(?:video|note|slides)\/(\d+)(?:\/|$)/)?.[1]||'';
     return /^\d{1,20}$/.test(value)?value:'';
 }
 function normalize(raw){
@@ -19,36 +20,59 @@ const key=w=>String(w?.aweme_id??w?.awemeId??'');
 function downloadInfo(work,target,userAgent){
     if(!target || key(work)!==target)throw Error('返回的抖音作品与链接不一致。');
     if(work.status?.is_delete || work.status?.is_prohibited || work.status?.private_status>0)throw Error('作品已删除或访问受限。');
-    const formats=[],seen=new Set(), video=work.video||{};
+    const formats=[],assets=[],seen=new Set(), video=work.video||{};
     function add(addr,label,attrs={}){
         const urls=Array.isArray(addr)?addr:(addr?.url_list??addr?.urlList??(typeof addr==='string'?[addr]:[]));
-        const url=urls.map(u=>safeMedia(u,cdns)).find(Boolean);
+        const valid=urls.map(u=>safeMedia(u,cdns)).filter(Boolean);
+        const url=valid.find(u=>!new URL(u).pathname.includes('/playwm/'))||valid[0];
         if(!url||seen.has(url))return;
         seen.add(url);
-        formats.push({format_id:label,url,ext:'mp4',width:addr.width||video.width||undefined,height:addr.height||video.height||undefined,...attrs});
+        const f={format_id:label,url,ext:'mp4',width:addr.width||video.width||undefined,height:addr.height||video.height||undefined,...attrs};
+        if(label!=='download' && new URL(url).pathname.includes('/playwm/')){
+            const playback=new URL(url);
+            playback.pathname=playback.pathname.replace('/playwm/','/play/');
+            const candidate=safeMedia(playback.href,cdns);
+            if(candidate&&!seen.has(candidate)){seen.add(candidate);formats.push({...f,url:candidate});}
+            formats.push({...f,format_id:label+'-backup',preference:-10});
+        }else formats.push(f);
     }
-    for(const [index,rate] of (video.bit_rate||video.bitRateList||[]).entries()){
-        if(rate.is_drm||rate.isDrm)continue;
-        add(rate.play_addr||rate.playAddr,'video-'+index,{tbr:(rate.bit_rate||rate.bitRate)/1000||undefined,
-            vcodec:rate.is_h265===1||rate.is_bytevc1===1||rate.isH265?'hev1':'avc1',acodec:'mp4a.40.2'});
+    if(!work.images?.length){
+        for(const [index,rate] of (video.bit_rate||video.bitRateList||[]).entries()){
+            if(rate.is_drm||rate.isDrm)continue;
+            add(rate.play_addr||rate.playAddr,'video-'+index,{tbr:(rate.bit_rate||rate.bitRate)/1000||undefined,
+                vcodec:rate.is_h265===1||rate.is_bytevc1===1||rate.isH265?'hev1':'avc1',acodec:'mp4a.40.2'});
+        }
+        add(video.play_addr_h264,'h264',{vcodec:'avc1'});
+        add(video.play_addr_265,'h265',{vcodec:'hev1'});
+        add(video.play_addr_bytevc1,'bytevc1',{vcodec:'hev1'});
+        add(video.play_addr||video.playAddr,'play');
+        if(!formats.length)add(video.download_addr||video.downloadAddr,'download');
+    }else{
+        for(const [i,img] of work.images.entries()){
+            const urls=img.url_list||img.urlList||[];
+            const rank=u=>{
+                if(typeof u!=='string')return -1;
+                if(/(?:~noop|\/original\/|image_type=original)/i.test(u))return Number.MAX_SAFE_INTEGER;
+                const size=u.match(/(?:resize[:/_-]|[?&]w=)(\d+)/i);
+                return size?Number(size[1]):0;
+            };
+            asset(assets,i+1,'image',[[...urls].sort((a,b)=>rank(b)-rank(a)),img.download_url_list],cdns);
+            const live=img.video?.play_addr||img.video?.playAddr;
+            asset(assets,i+1,'live_video',live?.url_list||live?.urlList,cdns);
+        }
+        add(work.music?.play_url||work.music?.playUrl,'music',{ext:'m4a',vcodec:'none'});
+        if(!assets.length&&!formats.length)throw Error('静态图文未提供可用的原图或音轨。');
     }
-    add(video.play_addr||video.playAddr,'play');
-    add(video.download_addr||video.downloadAddr,'download');
-    if(!formats.length && work.images?.length){
-        for(const [i,img] of work.images.entries())add(img.video?.play_addr||img.video?.playAddr,'live-'+i);
-        if(!formats.length)add(work.music?.play_url||work.music?.playUrl,'music',{ext:'m4a',vcodec:'none'});
-        if(!formats.length)throw Error('这是静态图文作品，未提供实况视频或音轨。');
-    }
-    if(!formats.length)throw Error('该作品未提供可用的视频或音频流。');
+    if(!formats.length&&!assets.length)throw Error('该作品未提供可用的视频或音频流。');
     formats.sort((a,b)=>(a.height||0)-(b.height||0)||(a.tbr||0)-(b.tbr||0));
     return {id:target,title:work.desc||('抖音作品 '+target),uploader:work.author?.nickname,duration:video.duration/1000||undefined,
-        webpage_url:'https://www.douyin.com/video/'+target,extractor:'douyin',extractor_key:'Douyin',formats,
+        webpage_url:'https://www.douyin.com/'+(assets.length?'note/':'video/')+target,extractor:'douyin',extractor_key:'Douyin',formats,_linkharbor_assets:assets,
         http_headers:{Referer:'https://www.douyin.com/','User-Agent':userAgent}};
 }
 // Runs in the work page. Parse JSON only; streamed hydration payloads are not executable input.
 function snapshot(target){
     const url=location.href;
-    const id=target||location.pathname.match(/\/(?:video|note|slides)\/(\d+)/)?.[1];
+    const id=target||location.pathname.match(/\/(?:share\/)?(?:video|note|slides)\/(\d+)/)?.[1];
     function find(root){
         const queue=[root],seen=new Set();
         for(let i=0;i<queue.length && i<12000;i++){

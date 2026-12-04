@@ -52,10 +52,11 @@ namespace LinkHarbor
             empty.TextAlign=ContentAlignment.MiddleCenter;empty.Anchor=grid.Anchor;
             var location=LabelAt(dialog,"",24,315,632,30,9,Muted,false);
             location.Anchor=AnchorStyles.Left|AnchorStyles.Bottom|AnchorStyles.Right;
-            var remove=ButtonAt(dialog,"移除选中",24,358,110,36,false);
-            var clear=ButtonAt(dialog,"清除全部",144,358,100,36,false);
+            var add=ButtonAt(dialog,"添加文件…",24,358,88,36,false);
+            var remove=ButtonAt(dialog,"移除选中",118,358,82,36,false);
+            var clear=ButtonAt(dialog,"清除全部",206,358,88,36,false);
             var close=ButtonAt(dialog,"关闭",550,358,106,36,true);
-            remove.Anchor=clear.Anchor=AnchorStyles.Bottom|AnchorStyles.Left;
+            add.Anchor=remove.Anchor=clear.Anchor=AnchorStyles.Bottom|AnchorStyles.Left;
             close.Anchor=AnchorStyles.Bottom|AnchorStyles.Right;
             close.DialogResult=DialogResult.Cancel;dialog.CancelButton=close;
 
@@ -76,8 +77,13 @@ namespace LinkHarbor
                     grid.Rows[index].Tag=path;
                     grid.Rows[index].Cells[0].ToolTipText=path;
                 }
-                grid.ClearSelection();
-                remove.Enabled=false;location.Text="";
+                if(hasBindings)
+                {
+                    grid.CurrentCell=grid.Rows[0].Cells[0];grid.Rows[0].Selected=true;
+                    location.Text=(string)grid.Rows[0].Tag;
+                }
+                else location.Text="";
+                remove.Enabled=hasBindings;
                 foreach(var row in grid.Rows.Cast<DataGridViewRow>().ToArray())
                 {
                     string path=(string)row.Tag;
@@ -91,7 +97,6 @@ namespace LinkHarbor
             };
             Action<Action<Settings>> apply=change=>{
                 bool saved=ChangeCookieBindings(change);
-                refresh();
                 if(!saved)MessageBox.Show(dialog,"本次修改已生效，绑定设置未能保存。","管理 Cookie");
             };
             remove.Click+=(s,e)=>{
@@ -99,7 +104,14 @@ namespace LinkHarbor
                 string path=(string)grid.SelectedRows[0].Tag;
                 apply(state=>state.RemoveCookieFile(path));
             };
-            clear.Click+=(s,e)=>apply(state=>state.UpdateCookieFiles(new string[0]));
+            add.Click+=(s,e)=>PickCookieFiles(dialog);
+            ConfirmClear(clear,()=>apply(state=>state.UpdateCookieFiles(new string[0])));
+            grid.KeyDown+=(s,e)=>{if(e.KeyCode==Keys.Delete){e.SuppressKeyPress=true;remove.PerformClick();}};
+            grid.CellDoubleClick+=(s,e)=>{if(e.RowIndex>=0)RevealFile((string)grid.Rows[e.RowIndex].Tag);};
+            Action bindingsChanged=()=>{descriptions.Clear();refresh();};
+            CookieBindingsChanged+=bindingsChanged;
+            dialog.Disposed+=(s,e)=>CookieBindingsChanged-=bindingsChanged;
+            EnableCookieDrop(dialog);
             dialog.Shown+=(s,e)=>refresh();
             return dialog;
         }

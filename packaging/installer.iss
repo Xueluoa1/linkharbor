@@ -5,8 +5,16 @@
   #error AppVersion is required (use package-installer.ps1)
 #endif
 
+#ifdef IsolatedInstallTest
+  #define ProductId "{{4988BEC3-C897-42CB-B405-5BCBD73BE755}"
+  #define ShortcutName "拾链安装回归测试"
+#else
+  #define ProductId "{{B275D277-6BCF-4786-BD58-F9696BDD7F05}"
+  #define ShortcutName "拾链"
+#endif
+
 [Setup]
-AppId={{B275D277-6BCF-4786-BD58-F9696BDD7F05}
+AppId={#ProductId}
 AppName=拾链
 AppVersion={#AppVersion}
 AppPublisher=雪落a
@@ -18,7 +26,11 @@ PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0
+#ifdef IsolatedInstallTest
+Compression=lzma2/fast
+#else
 Compression=lzma2/ultra64
+#endif
 SolidCompression=yes
 LZMAUseSeparateProcess=yes
 OutputDir={#OutputDir}
@@ -60,8 +72,8 @@ UninstalledMost=%1 已卸载。%n%n部分文件仍在使用，可稍后处理。
 Source: "{#StageDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{userprograms}\拾链"; Filename: "{app}\拾链下载器.exe"; WorkingDir: "{app}"
-Name: "{userdesktop}\拾链"; Filename: "{app}\拾链下载器.exe"; WorkingDir: "{app}"; Tasks: desktopicon
+Name: "{userprograms}\{#ShortcutName}"; Filename: "{app}\拾链下载器.exe"; WorkingDir: "{app}"
+Name: "{userdesktop}\{#ShortcutName}"; Filename: "{app}\拾链下载器.exe"; WorkingDir: "{app}"; Tasks: desktopicon
 
 [Code]
 var

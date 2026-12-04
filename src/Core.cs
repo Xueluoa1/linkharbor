@@ -51,6 +51,10 @@ namespace LinkHarbor
         public string CookieFile { get; set; }
         public string[] CookieFiles { get; set; }
         public bool BypassProxyForDomestic { get; set; }
+        int preferredMode,preferredVideoCodec;
+        public int PreferredMode {get{return preferredMode;} set{preferredMode=value>=0 && value<4?value:0;}}
+        public int PreferredVideoCodec {get{return preferredVideoCodec;} set{preferredVideoCodec=value>=0 && value<6?value:0;}}
+        public int ModeFor(bool hasVideo){return !hasVideo && PreferredMode==0?1:PreferredMode;}
         public Settings() { Folder = AppPaths.DefaultDownloads; Proxy = ""; BypassProxyForDomestic = true; }
 
         public string[] BoundCookieFiles()
@@ -109,16 +113,33 @@ namespace LinkHarbor
         }
     }
 
+    public sealed class GalleryAsset
+    {
+        public int Index;
+        public string Kind, Url, Ext;
+    }
+
     public sealed class MediaInfo
     {
-        public string Url, Title, Author, Identity;
+        public string Url, Title, Author, Identity, Id, Extractor;
+        public readonly List<GalleryAsset> Assets = new List<GalleryAsset>();
+        public readonly Dictionary<string,string> HttpHeaders = new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
+        public bool HasImages { get { return Assets.Count > 0; } }
         internal string PreResolvedInfoJson { get; set; }
         internal string BrowserCookieJar { get; set; }
         public double Duration;
         public bool HasAudio, HasVideo, Live;
         public List<int> Heights = new List<int>();
         public int FormatCount;
-        public static MediaInfo FromJson(string json, string url)
+        internal bool CheckPlaybackCandidates;
+        internal static string FormatDuration(double seconds)
+        {
+            if (Double.IsNaN(seconds) || Double.IsInfinity(seconds) || seconds <= 0 || seconds > 35999999)
+                return "—";
+            var ts = TimeSpan.FromSeconds(Math.Floor(seconds));
+            return String.Format(CultureInfo.InvariantCulture, "{0:D2}:{1:D2}:{2:D2}", (int)ts.TotalHours, ts.Minutes, ts.Seconds);
+        }
+        public static MediaInfo FromJson(string json, string url, bool resolvedPage = false)
         {
             var d = Json.Parse(json);
             bool unwrapped=Json.Text(d,"_type")=="playlist" || d.ContainsKey("entries");
@@ -131,7 +152,38 @@ namespace LinkHarbor
                     throw new InvalidOperationException("播放列表中没有可用的媒体条目，请粘贴具体作品链接。");
             }
             var info = new MediaInfo { Url = url, Title = Json.Text(d, "title"), Author = Json.Text(d, "uploader"), Duration = Json.Number(d, "duration"), Live = Json.Text(d, "live_status") == "is_live" };
-            if(unwrapped)info.PreResolvedInfoJson=Json.Serializer().Serialize(d);
+            object assets, headers;
+            if(resolvedPage && d.TryGetValue("_linkharbor_assets",out assets) && assets is IList)
+            {
+                var positions=new HashSet<string>();
+                foreach(var a in ((IList)assets).OfType<Dictionary<string,object>>())
+                {
+                    string kind=Json.Text(a,"kind"), address=Json.Text(a,"url");
+                    int index=(int)Json.Number(a,"index");
+                    Uri uri;
+                    if(index<=0 || (kind!="image" && kind!="live_video") || address.Any(Char.IsControl) ||
+                        !Uri.TryCreate(address,UriKind.Absolute,out uri) || uri.Scheme!="https" || uri.UserInfo.Length!=0 ||
+                        !positions.Add(index+"-"+kind))throw new InvalidDataException("图集资源元数据无效。");
+                    info.Assets.Add(new GalleryAsset{Index=index,Kind=kind,Url=address,Ext=Json.Text(a,"ext")});
+                }
+            }
+            if(d.TryGetValue("http_headers",out headers) && headers is Dictionary<string,object>)
+                foreach(string key in new[]{"User-Agent","Referer"})
+                {
+                    string value=Json.Text((Dictionary<string,object>)headers,key);
+                    if(value.Length>0 && !value.Any(Char.IsControl))info.HttpHeaders[key]=value;
+                }
+            if(resolvedPage)info.BrowserCookieJar=Json.Text(d,"_linkharbor_cookie_jar");
+            d.Remove("_linkharbor_assets");d.Remove("_linkharbor_cookie_jar");
+            info.Id=Json.Text(d,"id");info.Extractor=Json.Text(d,"extractor").ToLowerInvariant();
+            bool tiktok=info.Extractor=="tiktok";
+            if(tiktok && d.ContainsKey("formats") && d["formats"] is IList)
+            {
+                var formatsList=((IList)d["formats"]).OfType<Dictionary<string,object>>().ToList();
+                if(formatsList.Any(f=>Json.Text(f,"vcodec")!="none" && !Json.Text(f,"format_id").StartsWith("download",StringComparison.OrdinalIgnoreCase)))
+                    d["formats"]=formatsList.Where(f=>!Json.Text(f,"format_id").StartsWith("download",StringComparison.OrdinalIgnoreCase)).ToArray();
+            }
+            if(unwrapped||resolvedPage||tiktok)info.PreResolvedInfoJson=Json.Serializer().Serialize(d);
             string extractor=Json.Text(d,"extractor_key"),id=Json.Text(d,"id");
             info.Identity=String.IsNullOrEmpty(extractor)||extractor.Equals("Generic",StringComparison.OrdinalIgnoreCase)||String.IsNullOrEmpty(id)?url:extractor+":"+id;
             if (info.Live) throw new InvalidOperationException("这是正在直播的内容，请在直播结束后下载回放。");
@@ -148,6 +200,7 @@ namespace LinkHarbor
                     var video = Json.Text(f, "vcodec");
                     if (video == "none" && audio == "none") continue;
                     info.FormatCount++;
+                    if(resolvedPage && info.Extractor=="douyin" && Json.Text(f,"format_id").EndsWith("-backup",StringComparison.Ordinal))info.CheckPlaybackCandidates=true;
                     string extension = Json.Text(f, "ext");
                     bool audioOnly = new[] { "mp3", "m4a", "aac", "opus", "ogg", "flac", "wav" }.Contains(extension);
                     info.HasAudio |= audio != "none";
@@ -196,11 +249,16 @@ namespace LinkHarbor
             }
             b.Append('\\', slashes * 2); b.Append('"'); return b.ToString();
         }
-        public static string ValidateUrl(string value)
+        internal static bool IsVideoLink(string value)
         {
             Uri uri;
+            return Uri.TryCreate(value,UriKind.Absolute,out uri) && (uri.Scheme=="https" || uri.Scheme=="http") &&
+                !String.IsNullOrWhiteSpace(uri.Host) && !value.Any(Char.IsControl);
+        }
+        public static string ValidateUrl(string value)
+        {
             value = value.Trim();
-            if (!Uri.TryCreate(value, UriKind.Absolute, out uri) || (uri.Scheme != "https" && uri.Scheme != "http") || String.IsNullOrWhiteSpace(uri.Host) || value.Any(Char.IsControl))
+            if (!IsVideoLink(value))
                 throw new ArgumentException("请输入完整的 http:// 或 https:// 视频链接。");
             return value;
         }
@@ -209,7 +267,7 @@ namespace LinkHarbor
             var links = new List<string>();
             var seen = new HashSet<string>(StringComparer.Ordinal);
             value = value ?? "";
-            bool shareText = DomesticLink.IsMatch(value);
+            bool shareText = ShareSiteLink.IsMatch(value);
             if(shareText)value=Regex.Replace(value,@"\[https?\\?://[^\]\s]+\]\((https?\\?://[^\s]+?)\)(?=\s|$|[\u4e00-\u9fff])","$1",RegexOptions.IgnoreCase);
             var parts = shareText ? Regex.Split(value, @"[\r\n；]+|;(?=\s*https?\\?://)", RegexOptions.IgnoreCase)
                 : value.Split(new[] { '\r', '\n', ';', '；' }, StringSplitOptions.RemoveEmptyEntries);
@@ -223,6 +281,9 @@ namespace LinkHarbor
                     foreach (Match match in SharedLink.Matches(entry))
                     {
                         string link = match.Groups["scheme"].Value + "://" + match.Groups["address"].Value;
+                        // Remove punctuation that closes an English caption's surrounding bracket.
+                        if(match.Index>0 && entry[match.Index-1]=='(' && Regex.IsMatch(link,@"\)[.,!?]?$"))
+                            link=Regex.Replace(link,@"\)[.,!?]?$","");
                         if (seen.Add(link)) links.Add(link);
                     }
                 }
@@ -234,7 +295,7 @@ namespace LinkHarbor
             if (links.Count == 0) throw new ArgumentException("没有识别到视频链接。请粘贴完整的分享文案或 http(s) 视频链接。");
             return links;
         }
-        static readonly Regex DomesticLink = new Regex(@"https?\\?://(?:[\w-]+\.)*(?:douyin\.com|iesdouyin\.com|xiaohongshu\.com|xhslink\.com|bilibili\.com|b23\.tv)/",
+        static readonly Regex ShareSiteLink = new Regex(@"https?\\?://(?:[\w-]+\.)*(?:douyin\.com|iesdouyin\.com|xiaohongshu\.com|xhslink\.com|bilibili\.com|b23\.tv|kuaishou\.com|chenzhongtech\.com|weibo\.(?:com|cn)|t\.cn|tiktok\.com|x\.com|twitter\.com|instagram\.com)/",
             RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
         // Undo Markdown escapes only inside a Douyin short code, before locating the end of the link.
         static readonly Regex DouyinShortCode = new Regex(@"https?\\?://v\.douyin\.com/(?:[a-z0-9_-]|\\[_-])+",
@@ -252,7 +313,7 @@ namespace LinkHarbor
         {
             Uri uri;
             return Uri.TryCreate(url, UriKind.Absolute, out uri) && HostMatches(uri.Host, "douyin.com","iesdouyin.com",
-                "xiaohongshu.com","xhslink.com","xhscdn.com","bilibili.com","b23.tv","hdslb.com");
+                "xiaohongshu.com","xhslink.com","xhscdn.com","bilibili.com","b23.tv","hdslb.com","kuaishou.com","chenzhongtech.com","kwimgs.com","yximgs.com","weibo.com","weibo.cn","weibocdn.com","sinaimg.cn","t.cn");
         }
         public static string EffectiveProxy(string url, string configuredProxy, bool bypassDomestic = true)
         {
@@ -284,6 +345,7 @@ namespace LinkHarbor
         {
             if (String.IsNullOrWhiteSpace(folder) || !Path.IsPathRooted(folder)) throw new ArgumentException("请选择完整的本地保存路径。");
             var a = Common(tools, proxy, cookies);
+            if(info.CheckPlaybackCandidates)a.Add("--check-formats");
             a.AddRange(new[] { "--newline", "--progress", "--progress-delta", "0.3", "--no-simulate", "--no-overwrites", "--continue", "--windows-filenames", "--trim-filenames", "110", "-P", folder, "-o", "%(title).70s [%(id)s].%(ext)s", "--progress-template", "download:__PROGRESS__%(progress)j", "--print", "after_move:__FILE__%(filepath)j" });
             a.AddRange(new[]{"--print","before_dl:__STREAMS__%(requested_formats)j"});
             if (mode == "mp3") a.AddRange(new[] { "-f", "ba/b", "-x", "--audio-format", "mp3", "--audio-quality", "0" });
@@ -333,7 +395,7 @@ namespace LinkHarbor
         public Engine(string toolsPath) { ToolsPath = toolsPath; }
         public void Check()
         {
-            foreach (string file in new[] { "yt-dlp.exe", "node.exe", "ffmpeg.exe", "ffprobe.exe", "douyin.cjs", "xiaohongshu.cjs", "browser-media.cjs" })
+            foreach (string file in new[] { "yt-dlp.exe", "node.exe", "ffmpeg.exe", "ffprobe.exe", "douyin.cjs", "xiaohongshu.cjs", "browser-media.cjs", "media-assets.cjs", "kuaishou.cjs", "weibo.cjs", "gallery-sites.cjs", "asset-transfer.cjs" })
                 if (!File.Exists(Path.Combine(ToolsPath, file))) throw new FileNotFoundException("缺少组件 tools\\" + file + "。请保留整个工具文件夹，不要单独移动启动程序。");
         }
         public Task<RunResult> Run(List<string> args, CancellationToken token, Action<string> onLine, bool capture)

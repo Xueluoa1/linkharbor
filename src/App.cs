@@ -27,6 +27,7 @@ namespace LinkHarbor
         public readonly List<object> Items = new List<object>();
         public event EventHandler SelectedIndexChanged;
         int selected = -1;
+        bool hover,menuOpen;
         public int SelectedIndex { get { return selected; } set { selected = value; Invalidate(); if (SelectedIndexChanged != null) SelectedIndexChanged(this, EventArgs.Empty); } }
         public object SelectedItem { get { return selected >= 0 && selected < Items.Count ? Items[selected] : null; } }
         public ChoiceBox() { DoubleBuffered = true; TabStop = true; Cursor = Cursors.Hand; AccessibleRole = AccessibleRole.ComboBox; SetStyle(ControlStyles.Selectable | ControlStyles.SupportsTransparentBackColor, true); BackColor = Color.Transparent; }
@@ -35,24 +36,29 @@ namespace LinkHarbor
             e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
             float scale = e.Graphics.DpiX / 96f;
             Theme.Fill(e.Graphics, new RectangleF(1,1,Width-3,Height-3), 13*scale, Enabled ? Color.White : Color.FromArgb(241,244,248));
-            Theme.Line(e.Graphics, new RectangleF(1,1,Width-3,Height-3), 13*scale, Focused ? Theme.Blue : Theme.Border, 1);
+            Theme.Line(e.Graphics, new RectangleF(1,1,Width-3,Height-3), 13*scale, Focused || menuOpen ? Theme.Blue : Enabled && hover ? Theme.HoverBorder : Theme.Border, (Focused || menuOpen ? 1.5f : 1f)*scale);
             var color = Enabled ? Theme.Ink : Theme.Muted;
             TextRenderer.DrawText(e.Graphics, SelectedItem == null ? "请选择" : SelectedItem.ToString(), Font, new Rectangle((int)(12*scale), 0, Width - (int)(36*scale), Height), color, TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
-            using (var brush = new SolidBrush(color)) e.Graphics.FillPolygon(brush, new[] { new Point(Width - 19, Height / 2 - 2), new Point(Width - 11, Height / 2 - 2), new Point(Width - 15, Height / 2 + 2) });
+            float x=Width-15*scale,y=Height/2f,dy=(menuOpen?-2:2)*scale;
+            using(var pen=new Pen(color,1.5f*scale){StartCap=LineCap.Round,EndCap=LineCap.Round,LineJoin=LineJoin.Round})
+                e.Graphics.DrawLines(pen,new[]{new PointF(x-4*scale,y-dy),new PointF(x,y+dy),new PointF(x+4*scale,y-dy)});
         }
         void ShowChoices()
         {
-            if (!Enabled) return;
-            Focus(); var menu = new ContextMenuStrip { Font = Font };
+            if (!Enabled || menuOpen) return;
+            Focus(); var menu = new ContextMenuStrip { Font = Font, MinimumSize=new Size(Width,0) };
+            menuOpen=true;Invalidate();
             for (int i = 0; i < Items.Count; i++)
             {
                 int index = i; var item = new ToolStripMenuItem(Items[i].ToString()) { Checked = i == selected };
                 item.Click += (s, e) => { SelectedIndex = index; }; menu.Items.Add(item);
             }
-            menu.Closed += (s, e) => { if(!IsDisposed && IsHandleCreated) BeginInvoke(new Action(() => menu.Dispose())); else menu.Dispose(); };
+            menu.Closed += (s, e) => { menuOpen=false;Invalidate();if(!IsDisposed && IsHandleCreated) BeginInvoke(new Action(() => menu.Dispose())); else menu.Dispose(); };
             menu.Show(this, new Point(0, Height));
         }
         protected override void OnClick(EventArgs e) { base.OnClick(e); ShowChoices(); }
+        protected override void OnMouseEnter(EventArgs e){base.OnMouseEnter(e);hover=true;Invalidate();}
+        protected override void OnMouseLeave(EventArgs e){base.OnMouseLeave(e);hover=false;Invalidate();}
         protected override void OnGotFocus(EventArgs e) { base.OnGotFocus(e); Invalidate(); }
         protected override void OnLostFocus(EventArgs e) { base.OnLostFocus(e); Invalidate(); }
         protected override void OnEnabledChanged(EventArgs e) { base.OnEnabledChanged(e); Invalidate(); }
@@ -73,7 +79,10 @@ namespace LinkHarbor
         readonly bool diagnostics;
         TextBox url, folder, proxy, log;
         Label mediaTitle, mediaMeta, status, detail, percent, cookieLabel, modeHint;
-        Button parse, download, cancel, browse, cookiesButton, clearCookies;
+        Button parse, download, cancel, browse, cookiesButton, clearCookies, clearLink, loginButton;
+        MediaGlyph glyph;
+        readonly Settings preferences=new Settings();
+        bool applyingPreferences;
         CheckBox bypassDomestic;
         ChoiceBox quality, mode, videoCodec;
         Meter meter;
@@ -141,9 +150,13 @@ namespace LinkHarbor
                         ClientSize=initialSize;
                         ValidateInterfaceLayout();
                         ValidateButtonBackgrounds();
+                        CheckGalleryControls();
+                        CheckLinkDrop(args[1]);
                         url.Text = "invalid link"; parse.PerformClick(); await activeTask;
                         if(status.Text!="未能完成"||!parse.Enabled||cancel.Enabled)throw new Exception("Invalid link UI recovery failed");
-                        url.Text = args[1]; parse.PerformClick(); await activeTask;
+                        url.Text = args[1];
+                        if(!HandleShortcut(Keys.Control|Keys.Enter))throw new Exception("Missing parse shortcut");
+                        await activeTask;
                         if (media == null || !download.Enabled || quality.Items.Count < 2) throw new Exception("UI parse failed: " + detail.Text);
                         mode.SelectedIndex=2;
                         if(quality.Enabled||videoCodec.Enabled||!download.Enabled)throw new Exception("Audio mode did not update controls");
@@ -181,11 +194,75 @@ namespace LinkHarbor
                         taskNav.PerformClick();
                         if(!taskNav.Selected)throw new Exception("Task navigation failed");
                         await RunBatchSmoke(new Uri(args[1]).GetLeftPart(UriPartial.Authority));
+                        await CheckAuthorizationLifecycle();
                         File.WriteAllText(report, "PASS: single and batch download, H.264/H.265/AV1 conversion, MP4 remux, AV1 fallback guidance, M4A extraction, task dialog, aggregate progress, cancellation and wide/compact layout");
                     }
                     catch (Exception ex) { File.WriteAllText(report, ex.ToString()); Environment.ExitCode = 1; }
                     finally { Close(); }
                 };
+            }
+        }
+        void CheckGalleryControls()
+        {
+            var sample=new BatchJob(1,"https://www.douyin.com/note/101");
+            sample.Parsed(MediaInfo.FromJson("{\"id\":\"101\",\"title\":\"图集测试\",\"formats\":[],\"_linkharbor_assets\":[{\"kind\":\"image\",\"index\":1,\"url\":\"https://p.douyinpic.com/image\"},{\"kind\":\"live_video\",\"index\":1,\"url\":\"https://v.douyinvod.com/live\"}]}",
+                sample.Snapshot().Url,true));
+            jobs.Add(sample);RefreshMediaSummary();RefreshSelection();
+            if(!download.Enabled || quality.Enabled || videoCodec.Enabled || !mediaMeta.Text.Contains("图文 · 2 项") || !mediaMeta.Text.Contains("实况"))
+                throw new Exception("Gallery default controls");
+            mode.SelectedIndex=1;
+            if(download.Enabled)throw new Exception("Audio action enabled without a soundtrack");
+            sample.Media.HasAudio=true;RefreshMediaSummary();mode.SelectedIndex=2;RefreshSelection();
+            if(!download.Enabled || videoCodec.Enabled || !mediaMeta.Text.Contains("配乐"))throw new Exception("Gallery audio selection");
+            ClearBatch();mode.SelectedIndex=0;RefreshSelection();
+        }
+        void CheckLinkDrop(string address)
+        {
+            Directory.CreateDirectory(folder.Text);
+            string list=Path.Combine(folder.Text,"links.txt"),jar=Path.Combine(folder.Text,"fixture-cookies.txt");
+            File.WriteAllText(list,address);
+            File.WriteAllText(jar,"# Netscape HTTP Cookie File\r\nexample.test\tFALSE\t/\tFALSE\t0\tfixture\tTEST_ONLY\r\n");
+            var files=new DataObject(DataFormats.FileDrop,new[]{list,jar});
+            var drop=new DragEventArgs(files,0,0,0,DragDropEffects.Copy,DragDropEffects.None);
+            LinkDrop(url,drop);
+            if(drop.Effect!=DragDropEffects.Copy || url.Text!=address || !cookieFiles.SequenceEqual(new[]{jar}) ||
+                !clearLink.Enabled || !clearCookies.Enabled)throw new Exception("Link/Cookie file drop was not routed correctly");
+            var text=new DataObject(DataFormats.UnicodeText,address);
+            LinkDrop(inputCard,new DragEventArgs(text,0,0,0,DragDropEffects.Copy,DragDropEffects.None));
+            if(url.Lines.Length!=2 || CountLinks(url.Text)!=1 || CountLinks("invalid link")!=0)
+                throw new Exception("Append, valid link count or deduplication failed");
+            clearCookies.PerformClick();
+            if(clearCookies.Text!="确认清除？" || cookieFiles.Length!=1)throw new Exception("First click cleared cookie bindings");
+            clearCookies.PerformClick();clearLink.PerformClick();
+            if(clearCookies.Enabled || clearLink.Enabled || !File.Exists(jar))throw new Exception("Clear actions did not restore empty state");
+        }
+        async Task CheckAuthorizationLifecycle()
+        {
+            using(var window=new MainForm(new[]{"--smoke-test"}))
+            {
+                window.Show(this);
+                var loginButton=window.network.Controls.OfType<Button>().Single(b=>b.Text=="网页登录授权");
+                var finished=new TaskCompletionSource<bool>();
+                window.AppendLog("已有下载记录");
+                window.StartOperation(token=>finished.Task,isAuthorization:true);
+                var authorization=window.activeTask;
+                bool reentered=false;
+                window.StartOperation(token=>{reentered=true;return Task.FromResult(true);});
+                window.StartOperation(token=>{reentered=true;return Task.FromResult(true);},isAuthorization:true);
+                if(reentered || authorization!=window.activeTask || !window.busy || window.parse.Enabled ||
+                    window.download.Enabled || loginButton.Enabled || window.cancel.Enabled || !window.log.Text.Contains("已有下载记录"))
+                    throw new Exception("Login must exclude other operations and preserve the download log");
+                finished.SetResult(true);
+                await authorization;
+                if(window.busy || !window.parse.Enabled || !loginButton.Enabled)throw new Exception("Login did not release the UI");
+
+                var saved=new TaskCompletionSource<bool>();
+                window.StartOperation(token=>saved.Task,isAuthorization:true);
+                window.Close();
+                if(window.IsDisposed || !window.closePending || !window.busy)throw new Exception("Close interrupted pending login save");
+                saved.SetResult(true);
+                await window.activeTask;
+                if(!window.IsDisposed)throw new Exception("Pending close did not finish after login save");
             }
         }
         void LoadSettings()
@@ -195,7 +272,34 @@ namespace LinkHarbor
             folder.Text = !String.IsNullOrWhiteSpace(settings.Folder) && Path.IsPathRooted(settings.Folder) ? settings.Folder : new Settings().Folder; proxy.Text = settings.Proxy ?? "";
             bypassDomestic.Checked = settings.BypassProxyForDomestic;
             bypassDomestic.CheckedChanged += (sender, args) => SaveSettings();
-            if (!diagnostics) ShowCookieBindings(settings.BoundCookieFiles());
+            if (!diagnostics)
+            {
+                preferences.PreferredMode=settings.PreferredMode;
+                preferences.PreferredVideoCodec=settings.PreferredVideoCodec;
+                ApplyFormatPreferences(true);
+                ShowCookieBindings(settings.BoundCookieFiles());
+            }
+        }
+        void ApplyFormatPreferences(bool hasVideo)
+        {
+            applyingPreferences=true;
+            try
+            {
+                mode.SelectedIndex=preferences.ModeFor(hasVideo);
+                videoCodec.SelectedIndex=preferences.PreferredVideoCodec;
+            }
+            finally{applyingPreferences=false;}
+        }
+        void FormatChanged(bool codec)
+        {
+            RefreshSelection();
+            if(applyingPreferences || diagnostics)return;
+            if(codec)preferences.PreferredVideoCodec=videoCodec.SelectedIndex;
+            else preferences.PreferredMode=mode.SelectedIndex;
+            try {Settings.Update(settingsFile,s=>{
+                if(codec)s.PreferredVideoCodec=preferences.PreferredVideoCodec;
+                else s.PreferredMode=preferences.PreferredMode;
+            });}catch(Exception ex){AppendLog("格式偏好保存失败："+ex.Message);}
         }
         void SaveSettings()
         {
@@ -211,13 +315,16 @@ namespace LinkHarbor
         void ResetMedia() { mediaTitle.Text = "等待解析视频"; mediaMeta.Text = "输入一个或多个链接，点击按钮开始解析。"; quality.Items.Clear(); quality.Items.Add(new Quality { Label = "解析后选择画质" }); quality.SelectedIndex = 0; RefreshSelection(); }
         void RefreshSelection()
         {
+            clearLink.Enabled=!busy && (url.TextLength>0 || jobs.Count>0);
+            clearCookies.Enabled=!busy && cookieFiles.Length>0;
+            RefreshPlayback();
             mode.Enabled = !busy && media != null;
             quality.Enabled = !busy && media != null && mode.SelectedIndex == 0 && jobs.Any(j=>j.Media!=null&&j.Media.HasVideo&&j.Snapshot().State!=JobState.Duplicate);
             videoCodec.Enabled=quality.Enabled;
-            download.Enabled = !busy && jobs.Any(j=>j.Media!=null&&j.Snapshot().State!=JobState.Duplicate&&(mode.SelectedIndex==0?j.Media.HasVideo:j.Media.HasAudio));
+            download.Enabled = !busy && jobs.Any(j=>j.Media!=null&&j.Snapshot().State!=JobState.Duplicate&&(mode.SelectedIndex==0?(j.Media.HasVideo||j.Media.HasImages):j.Media.HasAudio));
             var audioHints = new[]{"保留原音频编码，避免再次压缩", "转换为 MP3，方便在更多设备播放", "优先直接提取 AAC 音轨，其他音轨转为 AAC"};
             var videoHints = new[]{"原始编码：不转码，合并为 MKV，单文件保留原格式", "转为 H.264 + AAC / MP4，兼容性较好", "转为 H.265 + AAC / MP4，需要播放器支持", "直接封装源 H.264 和 AAC，保留画质与音质", "下载源站已有的 AV1，封装为 MP4", "转为 AV1 + AAC / MP4，软件转码可能较慢"};
-            modeHint.Text = mode.SelectedIndex == 0 ? videoHints[videoCodec.SelectedIndex] : audioHints[mode.SelectedIndex - 1];
+            modeHint.Text = mode.SelectedIndex!=0?audioHints[mode.SelectedIndex-1]:media!=null && media.HasImages && !quality.Enabled?"保存原图与实况短片，可用配乐可切换到音频模式":videoHints[videoCodec.SelectedIndex];
         }
         void SetStatus(string title, string message) { status.Text = title; status.ForeColor = Ink; detail.Text = message; UpdateWorkflow(title); }
         void SetError(string message) { status.Text = "未能完成"; UpdateWorkflow("未能完成"); status.ForeColor = Color.FromArgb(180, 61, 50); detail.Text = message; AppendLog(message); }
@@ -229,24 +336,38 @@ namespace LinkHarbor
             log.AppendText(separator + line.Trim('\r','\n'));
         }
         void OnUi(Action action) { if (IsDisposed || !IsHandleCreated) return; try { BeginInvoke(new Action(() => { if (!IsDisposed) action(); })); } catch (InvalidOperationException) { } }
-        void StartOperation(Func<CancellationToken, Task> action)
+        void StartOperation(Func<CancellationToken, Task> action, bool isAuthorization=false)
         {
             if (busy) return;
-            activeTask = Perform(action);
+            activeTask = Perform(action,isAuthorization);
         }
-        async Task Perform(Func<CancellationToken, Task> action)
+        async Task Perform(Func<CancellationToken, Task> action,bool isAuthorization)
         {
-            busy = true; operation = new CancellationTokenSource();
+            busy = true;
+            operation = isAuthorization ? null : new CancellationTokenSource();
             foreach (var c in editable) c.Enabled = false;
-            download.Enabled = false; cancel.Enabled = true; log.Clear(); completedFile = ""; meter.Value = 0; meter.Invalidate(); percent.Text = "—";
-            try { engine.Check(); SaveSettings(); await action(operation.Token); }
+            download.Enabled = false; cancel.Enabled = !isAuthorization;
+            RefreshPlayback();
+            if(isAuthorization)loginButton.Text="等待登录…";
+            try
+            {
+                if(!isAuthorization)
+                {
+                    // Each operation updates only the tasks and progress it owns.
+                    engine.Check(); SaveSettings();
+                }
+                await action(isAuthorization ? CancellationToken.None : operation.Token);
+            }
             catch (OperationCanceledException) { SetStatus("任务已取消", "已完成的文件保留；未完成的任务可重新开始下载。"); }
             catch (Exception ex) { SetError(ex.Message); percent.Text = "—"; }
             finally
             {
-                busy = false; operation.Dispose(); operation = null;
+                busy = false;
+                if(operation!=null)operation.Dispose();
+                operation = null;
                 foreach (var c in editable) c.Enabled = true;
-                cancel.Enabled = false; RefreshSelection();
+                if(isAuthorization){loginButton.Text="网页登录授权";ShowCookieBindings(cookieFiles);}
+                cancel.Enabled = false; RefreshSelection();RefreshTaskDialog();
                 if (closePending) Close();
             }
         }
@@ -269,6 +390,12 @@ namespace LinkHarbor
             if (!busy) { SaveSettings(); return; }
             e.Cancel = true;
             if (closePending) return;
+            if(operation==null)
+            {
+                closePending=true;
+                SetStatus("授权结束后退出","请关闭登录浏览器窗口。拾链将在授权信息保存完毕后自动退出。");
+                return;
+            }
             if (MessageBox.Show(this, "当前任务还未完成。取消任务并退出？", "退出拾链", MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes) { closePending = true; CancelOperation(); }
         }
     }

@@ -19,17 +19,17 @@ class IconGenerator
         {
             int size = sizes[i];
             using (var bitmap = new Bitmap(size, size, PixelFormat.Format32bppArgb))
-            using (var g = Graphics.FromImage(bitmap))
+            using (var large = new Bitmap(size*4, size*4, PixelFormat.Format32bppArgb))
             using (var memory = new MemoryStream())
             {
-                g.Clear(Color.Transparent);
-                g.SmoothingMode = SmoothingMode.AntiAlias;
-                using (var fill = new SolidBrush(Color.FromArgb(246,249,251)))
-                    g.FillEllipse(fill, 0.5f, 0.5f, size-1f, size-1f);
-                using (var border = new Pen(Theme.Border, Math.Max(0.65f, size/100f)))
-                    g.DrawEllipse(border, 1f, 1f, size-2f, size-2f);
-                // Reuse the exact chain geometry drawn by the top-left logo.
-                Theme.Icon(g, "link", new RectangleF(size*.12f,size*.17f,size*.72f,size*.72f), Theme.Ink);
+                using (var g = Graphics.FromImage(large))
+                    Theme.DrawBrandMark(g, new RectangleF(0,0,large.Width,large.Height), size);
+                using (var g = Graphics.FromImage(bitmap))
+                {
+                    g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                    g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                    g.DrawImage(large,new Rectangle(0,0,size,size),0,0,large.Width,large.Height,GraphicsUnit.Pixel);
+                }
                 bitmap.Save(memory, ImageFormat.Png);
                 images[i] = memory.ToArray();
                 if (size == 256) bitmap.Save(args[1], ImageFormat.Png);

@@ -18,7 +18,7 @@ namespace LinkHarbor
         DataGridView taskGrid;
         Label taskSummary;
         TextBox taskDetails;
-        SoftButton taskCancel,taskOpen;
+        SoftButton taskCancel,taskOpen,taskRetry;
 
         void InitializeTaskUpdates()
         {
@@ -34,7 +34,7 @@ namespace LinkHarbor
         }
         async Task ParseMedia(CancellationToken token)
         {
-            ClearBatch();
+            ClearBatch();log.Clear();
             var links=Arguments.SplitLinks(url.Text);parsedInput=url.Text;
             for(int i=0;i<links.Count;i++)jobs.Add(new BatchJob(i+1,links[i]));
             batchPhase="parse";RefreshBatchView();
@@ -51,29 +51,67 @@ namespace LinkHarbor
             media=ready.FirstOrDefault();
             if(media==null){ResetMedia();return;}
             mediaTitle.Text=jobs.Count==1?media.Title:"已解析 "+ready.Count+" 个视频";
-            mediaMeta.Text=jobs.Count==1?media.FormatCount+" 种可用格式 · "+(media.Duration>0?TimeSpan.FromSeconds(media.Duration).ToString(@"hh\:mm\:ss"):"时长未知"):"统一选择下载内容与画质；左侧下载图标查看详情";
+            mediaMeta.Text=jobs.Count==1?media.FormatCount+" 种可用格式 · "+MediaInfo.FormatDuration(media.Duration):"统一选择下载内容与画质；左侧下载图标查看详情";
+            if(ready.Any(m=>m.HasImages)){
+                int count=ready.Sum(m=>m.Assets.Count);
+                mediaMeta.Text="图文 · "+count+" 项"+(ready.Any(m=>m.Assets.Any(a=>a.Kind=="live_video"))?" · 含实况":"")+
+                    (ready.Any(m=>m.HasImages && m.HasAudio)?" · 可提取配乐":"");
+                if(jobs.Count>1)mediaTitle.Text="已解析 "+ready.Count+" 个作品";
+            }
             quality.Items.Clear();quality.Items.Add(new Quality{Label="最佳可用画质",Height=0});
             foreach(int h in ready.SelectMany(m=>m.Heights).Distinct().OrderByDescending(h=>h))quality.Items.Add(new Quality{Label="最高 "+h+"p",Height=h});
-            quality.SelectedIndex=0;mode.SelectedIndex=ready.Any(m=>m.HasVideo)?0:1;
+            quality.SelectedIndex=0;ApplyFormatPreferences(ready.Any(m=>m.HasVideo||m.HasImages));
+            if(ready.Any(m=>m.HasImages) && !ready.Any(m=>m.HasAudio)){applyingPreferences=true;try{mode.SelectedIndex=0;}finally{applyingPreferences=false;}}
         }
-        async Task DownloadMedia(CancellationToken token)
+        Task DownloadMedia(CancellationToken token){return DownloadJobs(jobs,token);}
+        async Task RetryJobs(IList<BatchJob> requested,CancellationToken token)
+        {
+            var runner=new BatchRunner(engine);
+            bool needsParse=requested.Any(j=>j.Snapshot().CanRetry && j.Media==null);
+            batchPhase="parse";
+            int height=quality.SelectedItem is Quality?((Quality)quality.SelectedItem).Height:0;
+            List<BatchJob> targets;
+            try{targets=await runner.PrepareRetryAsync(jobs,requested,proxy.Text,cookieFiles,token,bypassDomestic.Checked);}
+            finally
+            {
+                batchPhase="";
+                if(needsParse)
+                {
+                    RefreshMediaSummary();
+                    int index=quality.Items.FindIndex(q=>q is Quality && ((Quality)q).Height==height);
+                    if(index>=0)quality.SelectedIndex=index;
+                }
+            }
+            AppendBatchLogs(requested.Except(targets));
+            if(targets.Count>0)await DownloadJobs(targets,token);
+            else ShowDownloadSummary();
+        }
+        async Task DownloadJobs(IList<BatchJob> targets,CancellationToken token)
         {
             if(media==null||parsedInput!=url.Text)throw new InvalidOperationException("请先解析当前链接。");
             string modeName = new[]{"video","audio","mp3","m4a"}[mode.SelectedIndex];
             var q=quality.SelectedItem as Quality;
             batchPhase="download";
             string codec = new[]{"original","h264","h265","mp4-copy","av1-copy","av1"}[videoCodec.SelectedIndex];
-            try{await new BatchRunner(engine).DownloadAsync(jobs,folder.Text,proxy.Text,cookieFiles,modeName,q==null?0:q.Height,token,codec,bypassDomestic.Checked);}
-            finally{RefreshBatchView();batchPhase="";AppendBatchLogs();RefreshTaskDialog();}
+            try{await new BatchRunner(engine).DownloadAsync(targets,folder.Text,proxy.Text,cookieFiles,modeName,q==null?0:q.Height,token,codec,bypassDomestic.Checked,
+                jobs.Count(j=>j.Media!=null && j.Snapshot().State!=JobState.Duplicate)>1);}
+            finally
+            {
+                RefreshBatchView();batchPhase="";AppendBatchLogs(targets);ShowDownloadSummary();RefreshTaskDialog();
+            }
+        }
+        void ShowDownloadSummary()
+        {
             var views=jobs.Select(j=>j.Snapshot()).ToList();
             int done=views.Count(j=>j.State==JobState.Complete),failed=views.Count(j=>j.State==JobState.Failed),canceled=views.Count(j=>j.State==JobState.Canceled);
-            completedFile=views.Where(j=>j.State==JobState.Complete).Select(j=>j.File).FirstOrDefault()??"";
+            completedFile=views.Where(j=>j.State==JobState.Complete).OrderByDescending(j=>j.CompletedUtc).Select(j=>j.File).FirstOrDefault()??"";
+            meter.Value=(int)Math.Floor(BatchRunner.TotalProgress(views));meter.Invalidate();percent.Text=meter.Value+"%";
             bool allComplete=views.All(j=>j.State==JobState.Complete||j.State==JobState.Duplicate);
             SetStatus(allComplete?"下载完成":done>0?"部分下载完成":"下载未完成",String.Format("已完成 {0} 项 · 失败 {1} 项{2}；左侧下载图标查看详情。",done,failed,canceled>0?" · 取消 "+canceled+" 项":""));
         }
-        void AppendBatchLogs()
+        void AppendBatchLogs(IEnumerable<BatchJob> subset=null)
         {
-            foreach(var job in jobs){var v=job.Snapshot();AppendLog("[任务 "+v.Number+"] "+v.Title+"\r\n"+v.Log);}
+            foreach(var job in subset??jobs){var v=job.Snapshot();AppendLog("[任务 "+v.Number+"] "+v.Title+"\r\n"+v.Log);}
         }
         void RefreshBatchView()
         {
@@ -119,25 +157,59 @@ namespace LinkHarbor
             taskDetails=new TextBox{Multiline=true,ReadOnly=true,WordWrap=true,ScrollBars=ScrollBars.Vertical,BorderStyle=BorderStyle.None,BackColor=Theme.Surface,ForeColor=Muted,Font=TextFont(9)};taskDialog.Controls.Add(taskDetails);
             taskCancel=ButtonAt(taskDialog,"取消全部",24,500,120,36,false);taskCancel.Click+=(s,e)=>CancelOperation();
             taskOpen=ButtonAt(taskDialog,"打开所选文件夹",156,500,170,36,false,"folder");
-            taskOpen.Click+=(s,e)=>
-            {
-                var job=SelectedJob();if(job==null)return;string file=job.Snapshot().File;
-                if(File.Exists(file))try{System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("explorer.exe","/select,"+Arguments.Quote(file)){UseShellExecute=true});}catch(Exception ex){MessageBox.Show(taskDialog,ex.Message);}
+            taskOpen.Click+=(s,e)=>RevealFile(SelectedJob().Snapshot().File);
+            taskRetry=ButtonAt(taskDialog,"重试失败项",338,500,126,36,false);
+            taskRetry.Click+=(s,e)=>StartRetry(jobs);
+            taskGrid.CellDoubleClick+=(s,e)=>{if(e.RowIndex>=0)OpenCompletedJob(taskGrid.Rows[e.RowIndex].Tag as BatchJob);};
+            var menu=new ContextMenuStrip();
+            var play=menu.Items.Add("打开文件",null,(s,e)=>OpenCompletedJob(SelectedJob()));
+            var reveal=menu.Items.Add("在文件夹中显示",null,(s,e)=>RevealFile(SelectedJob().Snapshot().File));
+            var retry=menu.Items.Add("单独重试此项",null,(s,e)=>StartRetry(new[]{SelectedJob()}));
+            menu.Items.Add("复制原始链接",null,(s,e)=>CopyText(SelectedJob().Snapshot().Url));
+            menu.Items.Add("复制任务详情与日志",null,(s,e)=>CopyText(taskDetails.Text));
+            menu.Opening+=(s,e)=>{
+                var job=SelectedJob();if(job==null){e.Cancel=true;return;}
+                var view=job.Snapshot();
+                play.Enabled=reveal.Enabled=view.State==JobState.Complete && OutputExists(view.File);
+                retry.Enabled=!busy && view.CanRetry;
             };
-            var close=ButtonAt(taskDialog,"关闭",756,500,140,36,true);close.Click+=(s,e)=>taskDialog.Close();
-            taskDialog.Resize+=(s,e)=>
+            taskGrid.CellMouseDown+=(s,e)=>{
+                if(e.Button==MouseButtons.Right && e.RowIndex>=0)
+                    taskGrid.CurrentCell=taskGrid.Rows[e.RowIndex].Cells[Math.Max(0,e.ColumnIndex)];
+            };
+            taskGrid.ContextMenuStrip=menu;
+            taskGrid.MouseDown+=(s,e)=>{
+                if(e.Button==MouseButtons.Right && taskGrid.HitTest(e.X,e.Y).RowIndex<0)
+                    taskGrid.CurrentCell=null;
+            };
+            taskDialog.Disposed+=(s,e)=>menu.Dispose();
+            var close=ButtonAt(taskDialog,"关闭",756,500,140,36,true);close.Click+=(s,e)=>taskDialog.Close();taskDialog.CancelButton=close;
+            Action layout=()=>
             {
                 float w=taskDialog.ClientSize.Width/uiScale,h=taskDialog.ClientSize.Height/uiScale;
                 Place(taskSummary,26,65,w-52,28);Place(taskGrid,24,104,w-48,h-295);Place(taskDetails,26,h-177,w-52,113);
-                Place(taskCancel,24,h-50,120,36);Place(taskOpen,156,h-50,170,36);Place(close,w-164,h-50,140,36);
+                Place(taskCancel,24,h-50,120,36);Place(taskOpen,156,h-50,170,36);Place(taskRetry,338,h-50,126,36);Place(close,w-164,h-50,140,36);
             };
-            taskDialog.FormClosed+=(s,e)=>{taskDialog=null;taskGrid=null;taskDetails=null;};
+            taskDialog.Resize+=(s,e)=>layout();
+            taskDialog.FormClosed+=(s,e)=>{
+                taskDialog=null;taskGrid=null;taskDetails=null;taskOpen=null;taskCancel=null;taskRetry=null;
+                if(taskNav.Selected){taskNav.Selected=false;homeNav.Selected=true;taskNav.Invalidate();homeNav.Invalidate();}
+            };
             var area=Screen.FromControl(this).WorkingArea;
             taskDialog.Size=new Size(Math.Min(taskDialog.Width,area.Width-S(30)),Math.Min(taskDialog.Height,area.Height-S(30)));
-            // Trigger initial placement even when the requested size already fits the screen.
-            Place(taskGrid,24,104,taskDialog.ClientSize.Width/uiScale-48,taskDialog.ClientSize.Height/uiScale-295);
-            Place(taskDetails,26,taskDialog.ClientSize.Height/uiScale-177,taskDialog.ClientSize.Width/uiScale-52,113);
+            layout();
             RefreshTaskDialog();taskDialog.Show(this);
+        }
+        void StartRetry(IEnumerable<BatchJob> candidates)
+        {
+            var targets=candidates.Where(j=>j!=null && j.Snapshot().CanRetry).ToList();
+            if(targets.Count>0)StartOperation(token=>RetryJobs(targets,token));
+        }
+        void OpenCompletedJob(BatchJob job)
+        {
+            if(job==null)return;
+            var view=job.Snapshot();
+            if(view.State==JobState.Complete)OpenMedia(view.File);
         }
         BatchJob SelectedJob(){return taskGrid==null||taskGrid.CurrentRow==null?null:taskGrid.CurrentRow.Tag as BatchJob;}
         void RefreshTaskDialog()
@@ -148,12 +220,13 @@ namespace LinkHarbor
             for(int i=0;i<jobs.Count;i++)
             {
                 var v=jobs[i].Snapshot();var row=taskGrid.Rows[i];
-                object[] values={v.Number,v.Title,JobStateText(v.State),Math.Floor(v.Progress)+"%",v.Speed>0?SizeText(v.Speed)+"/s":"—",v.Bytes>0?SizeText(v.Bytes)+(v.Total>0?" / "+SizeText(v.Total):""):"—",v.Eta>0?TimeSpan.FromSeconds(v.Eta).ToString(@"hh\:mm\:ss"):"—"};
+                object[] values={v.Number,v.Title,JobStateText(v.State),Math.Floor(v.Progress)+"%",v.Speed>0?SizeText(v.Speed)+"/s":"—",v.Bytes>0?SizeText(v.Bytes)+(v.Total>0?" / "+SizeText(v.Total):""):"—",MediaInfo.FormatDuration(v.Eta)};
                 for(int c=0;c<values.Length;c++)if(!Object.Equals(row.Cells[c].Value,values[c]))row.Cells[c].Value=values[c];
                 row.DefaultCellStyle.ForeColor=v.State==JobState.Failed?Color.FromArgb(180,61,50):Ink;
             }
             var views=jobs.Select(j=>j.Snapshot()).ToList();
             taskSummary.Text=jobs.Count==0?"尚无任务。先在主窗口输入链接，再点击“解析链接”。":"共 "+jobs.Count+" 项 · 已完成 "+views.Count(v=>v.State==JobState.Complete)+" 项 · 失败 "+views.Count(v=>v.State==JobState.Failed)+" 项 · 最多 3 项并行；关闭窗口不影响下载";
+            taskRetry.Enabled=!busy && views.Any(v=>v.CanRetry);
             taskCancel.Enabled=busy&&operation!=null&&!operation.IsCancellationRequested;
             RefreshTaskDetails();
         }
@@ -166,7 +239,7 @@ namespace LinkHarbor
             string text=v.Title+"\r\n链接："+v.Url+"\r\n"+JobStateText(v.State)+"："+v.Message+(String.IsNullOrEmpty(v.File)?"":"\r\n保存位置："+v.File);
             if(v.Log.Length>0)text+="\r\n\r\n"+v.Log;
             if(taskDetails.Text!=text)taskDetails.Text=text;
-            if(taskOpen!=null)taskOpen.Enabled=v.State==JobState.Complete&&File.Exists(v.File);
+            if(taskOpen!=null)taskOpen.Enabled=v.State==JobState.Complete&&OutputExists(v.File);
         }
         async Task RunBatchSmoke(string origin)
         {

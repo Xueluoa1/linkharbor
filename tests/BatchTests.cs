@@ -43,6 +43,7 @@ class BatchTests
         string folder=Path.GetFullPath(Path.Combine("test-output","batch-"+Guid.NewGuid().ToString("N")));Directory.CreateDirectory(folder);
         string cookie=Path.Combine(folder,"fixture-cookies.txt"),cookieText="# Netscape HTTP Cookie File\r\n127.0.0.1\tFALSE\t/\tFALSE\t0\tfixture\ttest\r\n";File.WriteAllText(cookie,cookieText);
         CheckSiteCookies(folder);
+        await CheckGallery(engine,origin,folder);
         await CheckMixedSiteDownloads(runner,origin,folder);
         await runner.ParseAsync(jobs,"",cookie,CancellationToken.None);
         Check(jobs.Count(j=>j.Snapshot().State==JobState.Ready)==2&&jobs[2].Snapshot().State==JobState.Failed,"invalid link does not block valid parses");
@@ -55,6 +56,19 @@ class BatchTests
         await runner.DownloadAsync(jobs,folder,"",cookie,"video",0,CancellationToken.None,"h265");
         Check(jobs.Take(2).All(j=>j.Snapshot().State==JobState.Complete&&j.Snapshot().File.EndsWith("[H265].mp4")&&File.Exists(j.Snapshot().File)),"parallel batch tasks each produce a separate HEVC MP4");
         Check(jobs[2].Snapshot().State==JobState.Failed&&Math.Abs(BatchRunner.TotalProgress(jobs.Select(j=>j.Snapshot()))-200.0/3)<0.01,"conversion completion preserves partial-failure aggregate state");
+        var repeated=new[]{new BatchJob(1,origin+"/video.mp4"),new BatchJob(2,origin+"/video.mp4"),new BatchJob(3,"invalid link")};
+        await runner.ParseAsync(repeated,"","",CancellationToken.None);
+        await runner.DownloadAsync(repeated,folder,"","","video",0,CancellationToken.None);
+        var single=repeated[0].Snapshot();
+        Check(single.State==JobState.Complete && repeated[1].Snapshot().State==JobState.Duplicate &&
+            repeated[2].Snapshot().State==JobState.Failed && File.Exists(single.File) &&
+            !Path.GetFileName(single.File).StartsWith("[",StringComparison.Ordinal),
+            "one selected video keeps its plain filename alongside a duplicate and a failed parse");
+        await CheckRetry(runner,origin,folder,jobs);
+        string linksFile=Path.Combine(folder,"links.txt");
+        File.WriteAllText(linksFile,"视频链接 "+origin+"/video.mp4");
+        Check(!SiteCookieFile.IsCookieDocument(linksFile) && SiteCookieFile.IsCookieDocument(cookie),
+            "route UTF-8 link lists to text and Netscape documents to cookie binding");
         await CheckFormats(engine, runner, origin, folder);
         var slow=Enumerable.Range(0,5).Select(i=>new BatchJob(i+1,origin+"/slow-"+(char)('a'+i)+".mp4")).ToArray();
         await runner.ParseAsync(slow,"","",CancellationToken.None);
@@ -85,6 +99,89 @@ class BatchTests
         Check(mixed[0].Snapshot().State==JobState.Failed&&mixed[1].Snapshot().State==JobState.Complete,"download failure does not cancel other tasks");
     }
 
+    static async Task CheckGallery(Engine engine,string origin,string folder)
+    {
+        var runner=new BatchRunner(engine,Path.GetFullPath("tests/gallery-http.cjs"));
+        string cdn="https://fixture.douyinpic.com/"+new Uri(origin).Port+"/";
+        string fixture=Path.GetFullPath("test-output/fixture");
+        byte[] png=Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+nmGQAAAAASUVORK5CYII=");
+        File.WriteAllBytes(Path.Combine(fixture,"gallery.png"),png);
+        Func<string,string[],BatchJob> make=(id,files)=>{
+            var job=new BatchJob(1,"https://www.douyin.com/note/"+id);
+            var assets=files.Select((f,i)=>new {index=f.EndsWith(".mp4")?Math.Max(1,i):i+1,kind=f.EndsWith(".mp4")?"live_video":"image",url=cdn+f,ext="jpg"}).ToArray();
+            job.Parsed(MediaInfo.FromJson(Json.Serializer().Serialize(new {id=id,title="作品",extractor="douyin",formats=new object[0],_linkharbor_assets=assets}),job.Snapshot().Url,true));
+            return job;
+        };
+        Func<BatchJob,CancellationToken,Task> run=(j,t)=>runner.DownloadAsync(new[]{j},folder,"","","video",0,t);
+        var one=make("11",new[]{"gallery.png"});await run(one,CancellationToken.None);
+        string image=one.Snapshot().File;
+        Check(one.Snapshot().State==JobState.Complete && Path.GetFileName(image)=="作品 [11].png" && File.ReadAllBytes(image).SequenceEqual(png),"single original uses response MIME and matches source bytes");
+        var timestamp=File.GetLastWriteTimeUtc(image);await run(one,CancellationToken.None);
+        Check(one.Snapshot().State==JobState.Complete && File.GetLastWriteTimeUtc(image)==timestamp,"repeat keeps completed original");
+        File.AppendAllText(image,"keep");await run(one,CancellationToken.None);
+        Check(one.Snapshot().State==JobState.Failed && new FileInfo(image).Length>png.Length,"conflicting existing image is protected");
+        string missing=Guid.NewGuid().ToString("N")+".png";
+        var album=make("12",new[]{"gallery.png",missing,"video.mp4"});await run(album,CancellationToken.None);
+        Check(album.Snapshot().CanRetry && !Directory.GetFiles(folder,"*.part",SearchOption.AllDirectories).Any(),"gallery error cleans partial files and remains retryable");
+        File.WriteAllBytes(Path.Combine(fixture,missing),png);
+        var targets=await runner.PrepareRetryAsync(new[]{album},new[]{album},"",new string[0],CancellationToken.None,true);
+        await run(targets.Single(),CancellationToken.None);
+        var view=album.Snapshot();
+        Check(view.State==JobState.Complete && Directory.GetFiles(view.File).Select(Path.GetFileName).OrderBy(f=>f,StringComparer.Ordinal).SequenceEqual(new[]{"01.png","02-live.mp4","02.png"}) &&
+            view.Bytes>png.Length && view.Progress==100,"gallery retry preserves photos, paired live video and byte progress");
+        var jump=make("13",new[]{"gallery-redirect.png"});await run(jump,CancellationToken.None);
+        Check(jump.Snapshot().State==JobState.Failed && jump.Snapshot().Message.Contains("HTTPS"),"redirect to unrelated CDN rejected");
+        using(var cancel=new CancellationTokenSource()){
+            var slow=make("14",new[]{"slow-a.mp4"});var active=run(slow,cancel.Token);
+            for(int i=0;i<200&&!Directory.GetFiles(folder,"*.part",SearchOption.AllDirectories).Any()&&!active.IsCompleted;i++)await Task.Delay(25);
+            cancel.Cancel();try{await active;}catch(OperationCanceledException){}
+            Check(slow.Snapshot().State==JobState.Canceled && !Directory.GetFiles(folder,"*.part",SearchOption.AllDirectories).Any(),"cancel aborts active gallery transfer and removes .part");
+        }
+        Check(BatchRunner.PageAdapter(new Uri("https://t.bilibili.com/123"))=="gallery-sites.cjs" &&
+            BatchRunner.PageAdapter(new Uri("https://www.bilibili.com/video/BV123"))==null &&
+            !BatchRunner.GalleryFallback(new Uri("https://x.com/u/status/1"),"403 no video") &&
+            BatchRunner.GalleryFallback(new Uri("https://x.com/u/status/1"),"No video formats found"),"native video and photo fallback routing");
+        string scoped=Path.Combine(folder,"new-sites.txt");
+        string[] domains={"weibo.cn","kuaishou.com","instagram.com","twitter.com","tiktok.com"};
+        File.WriteAllLines(scoped,domains.Select(h=>"."+h+"\tTRUE\t/\tTRUE\t0\tfixture\t"+h).ToArray());
+        var sources=SiteCookieFile.Load(new[]{scoped});
+        Check(SiteCookieFile.SelectRows("x.com",sources).EndsWith("twitter.com") && SiteCookieFile.SelectRows("t.cn",sources).EndsWith("weibo.cn") &&
+            SiteCookieFile.SelectRows("v.kuaishou.com",sources).EndsWith("kuaishou.com") && SiteCookieFile.SelectRows("vt.tiktok.com",sources).EndsWith("tiktok.com"),"multi-site jars remain scoped to their own families");
+    }
+    static async Task CheckRetry(BatchRunner runner,string origin,string folder,BatchJob[] jobs)
+    {
+        var complete=jobs[0].Snapshot();
+        var cancelled=jobs[1];
+        cancelled.SetState(JobState.Canceled,"test retry");
+        var recovered=new BatchJob(4,origin+"/video.mp4?recovered");
+        var duplicate=new BatchJob(5,complete.Url);
+        recovered.SetState(JobState.Failed,"test reparse");
+        duplicate.SetState(JobState.Failed,"test duplicate");
+        var batch=jobs.Concat(new[]{recovered,duplicate}).ToList();
+        var one=await runner.PrepareRetryAsync(batch,new[]{cancelled},"",new string[0],CancellationToken.None,true);
+        Check(one.SequenceEqual(new[]{cancelled}) && recovered.Media==null,"single retry excludes other failed tasks");
+        var subset=await runner.PrepareRetryAsync(batch,batch,"",new string[0],CancellationToken.None,true);
+        Check(subset.SequenceEqual(new[]{cancelled,recovered}) && duplicate.Snapshot().State==JobState.Duplicate &&
+            jobs[2].Snapshot().State==JobState.Failed,"retry reparses only missing media and deduplicates against completed jobs");
+        await runner.DownloadAsync(subset,folder,"",new string[0],"video",0,CancellationToken.None,"original",true,true);
+        var after=jobs[0].Snapshot();
+        Check(subset.All(j=>j.Snapshot().State==JobState.Complete) && after.File==complete.File &&
+            after.Progress==100 && after.CompletedUtc==complete.CompletedUtc,"retry subset preserves completed output and progress");
+
+        var pending=Enumerable.Range(1,BatchRunner.ParallelLimit+1)
+            .Select(i=>new BatchJob(i,origin+"/video.mp4?retry-cancel="+i)).ToList();
+        foreach(var job in pending)job.SetState(JobState.Failed,"test interrupted retry");
+        using(var cancel=new CancellationTokenSource())
+        {
+            var preparing=runner.PrepareRetryAsync(pending,pending,"",new string[0],cancel.Token,true);
+            while(!preparing.IsCompleted && !pending.Any(j=>j.Snapshot().State==JobState.Ready))await Task.Delay(10);
+            cancel.Cancel();
+            bool stopped=false;
+            try{await preparing;}catch(OperationCanceledException){stopped=true;}
+            Check(stopped && pending.Any(j=>j.Media!=null) && pending.All(j=>j.Snapshot().CanRetry),
+                "cancel during retry keeps parsed and queued tasks eligible for another retry");
+        }
+    }
     static async Task CheckFormats(Engine engine, BatchRunner runner, string origin, string folder)
     {
         var token = CancellationToken.None;

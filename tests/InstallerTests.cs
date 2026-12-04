@@ -12,7 +12,7 @@ using LinkHarbor;
 
 class InstallerTests
 {
-    const string Key = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\{B275D277-6BCF-4786-BD58-F9696BDD7F05}_is1";
+    const string Key = SetupProgram.UninstallKey;
     static string root, desktop, start;
     static int checks;
     static void Check(bool ok,string text) { if (!ok) throw new Exception(text); Console.WriteLine("PASS "+text); checks++; }
@@ -20,8 +20,8 @@ class InstallerTests
     [STAThread] static int Main(string[] args) {
         try {
             root = Path.GetFullPath(args[0]); Directory.CreateDirectory(root);
-            desktop = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory),"拾链.lnk");
-            start = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs),"拾链.lnk");
+            desktop = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory),SetupProgram.ShortcutName+".lnk");
+            start = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs),SetupProgram.ShortcutName+".lnk");
             using (var key = Registry.CurrentUser.OpenSubKey(Key)) Check(key == null,"no pre-existing installation (test safety guard)");
             Check(!File.Exists(desktop) && !File.Exists(start),"no existing user shortcuts (test safety guard)");
             Application.EnableVisualStyles(); Application.SetCompatibleTextRenderingDefault(false);

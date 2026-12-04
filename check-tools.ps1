@@ -1,7 +1,7 @@
 ﻿param([switch]$VerifyHashes)
 $ErrorActionPreference = 'Stop'
 $toolsDirectory = Join-Path $PSScriptRoot 'tools'
-foreach ($name in @('yt-dlp.exe', 'ffmpeg.exe', 'ffprobe.exe', 'node.exe')) {
+foreach ($name in @('yt-dlp.exe', 'ffmpeg.exe', 'ffprobe.exe', 'node.exe', 'browser-media.cjs', 'media-assets.cjs', 'douyin.cjs', 'xiaohongshu.cjs', 'kuaishou.cjs', 'weibo.cjs', 'gallery-sites.cjs', 'asset-transfer.cjs')) {
     if (-not (Test-Path -LiteralPath (Join-Path $toolsDirectory $name) -PathType Leaf)) {
         throw "Missing tools/$name. See tools/README.md."
     }

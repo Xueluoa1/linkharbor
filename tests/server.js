@@ -8,6 +8,7 @@ function serve(req, res) {
   if (name === 'metrics') { res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify({active, peak})); return; }
   if (name === 'reset-metrics') { peak = active; res.end('ok'); return; }
   const slow = /^slow-[a-z]+\.mp4$/.test(name);
+  if(name==='gallery-redirect.png'){res.writeHead(302,{Location:'https://other.invalid/blocked'});res.end();return;}
   const cookieCheck = name === 'cookie-check.mp4';
   if (cookieCheck && req.headers.cookie !== 'fixture=' + req.headers.host.split(':')[0]) {
     res.writeHead(403); res.end(); return;
@@ -19,7 +20,7 @@ function serve(req, res) {
   const range = /^bytes=(\d+)-(\d*)$/.exec(req.headers.range || '');
   let start = range ? Number(range[1]) : 0, end = range && range[2] ? Math.min(Number(range[2]), size - 1) : size - 1;
   if (start >= size) { res.writeHead(416, { 'Content-Range': `bytes */${size}` }); res.end(); return; }
-  const headers = { 'Content-Type': mime, 'Content-Length': end - start + 1, 'Accept-Ranges': 'bytes' };
+  const headers = { 'Content-Type': name.endsWith('.png')?'image/png':mime, 'Content-Length': end - start + 1, 'Accept-Ranges': 'bytes' };
   if (range) headers['Content-Range'] = `bytes ${start}-${end}/${size}`;
   res.writeHead(range ? 206 : 200, headers);
   if (req.method === 'HEAD') res.end();
