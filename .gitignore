@@ -9,6 +9,9 @@
 !/tools/gallery-sites.cjs
 !/tools/media-assets.cjs
 !/tools/asset-transfer.cjs
+!/tools/author-works.cjs
+!/tools/catalog-plugins/
+__pycache__/
 /data/browser-profile/
 !/tools/*-LICENSE.txt
 !/tools/SHA256SUMS.txt

@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1180" height="748" viewBox="0 0 1180 748" preserveAspectRatio="none">
+  <!-- WinForms embeds the PNG export. To refresh it after editing:
+       inkscape -o workspace-background.png workspace-background.svg -->
+  <defs>
+    <linearGradient id="base" x2="100%" y2="100%">
+      <stop stop-color="#f6f7fc"/>
+      <stop offset="1" stop-color="#f4f9f7"/>
+    </linearGradient>
+    <radialGradient id="sun">
+      <stop stop-color="#f9efba" stop-opacity=".48"/>
+      <stop offset="1" stop-color="#f9efba" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="water">
+      <stop stop-color="#cceaf8" stop-opacity=".36"/>
+      <stop offset="1" stop-color="#cceaf8" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="sky">
+      <stop stop-color="#dce0fc" stop-opacity=".36"/>
+      <stop offset="1" stop-color="#dce0fc" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="1180" height="748" fill="url(#base)"/>
+  <ellipse cx="1097" cy="741" rx="531" ry="337" fill="url(#sun)"/>
+  <ellipse cx="413" cy="673" rx="531" ry="374" fill="url(#water)"/>
+  <ellipse cx="1062" cy="56" rx="472" ry="318" fill="url(#sky)"/>
+</svg>

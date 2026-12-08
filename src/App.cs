@@ -139,6 +139,9 @@ namespace LinkHarbor
                     string report = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "test-output", "ui-smoke-result.txt");
                     try
                     {
+                        // Inspect the first layout before the resize tests can correct it.
+                        ValidateInterfaceLayout();
+                        ValidateButtonBackgrounds();
                         folder.Text = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "test-output", "ui-" + Guid.NewGuid().ToString("N"));
                         Size initialSize=ClientSize;
                         foreach(var size in new[]{new Size(760,480),new Size(1180,520),new Size(840,650),new Size(900,900),new Size(1180,748),new Size(900,680)})
@@ -149,8 +152,10 @@ namespace LinkHarbor
                         }
                         ClientSize=initialSize;
                         ValidateInterfaceLayout();
+                        await CheckMinimizeRestore();
                         ValidateButtonBackgrounds();
                         CheckGalleryControls();
+                        await CheckAuthorDialog();
                         CheckLinkDrop(args[1]);
                         url.Text = "invalid link"; parse.PerformClick(); await activeTask;
                         if(status.Text!="未能完成"||!parse.Enabled||cancel.Enabled)throw new Exception("Invalid link UI recovery failed");
@@ -195,11 +200,51 @@ namespace LinkHarbor
                         if(!taskNav.Selected)throw new Exception("Task navigation failed");
                         await RunBatchSmoke(new Uri(args[1]).GetLeftPart(UriPartial.Authority));
                         await CheckAuthorizationLifecycle();
-                        File.WriteAllText(report, "PASS: single and batch download, H.264/H.265/AV1 conversion, MP4 remux, AV1 fallback guidance, M4A extraction, task dialog, aggregate progress, cancellation and wide/compact layout");
+                        File.WriteAllText(report, "PASS: initial layout and transparent backgrounds, zero-size painting and minimize/restore; author selection, filtering, pagination, format controls and resizing; single and batch download, H.264/H.265/AV1 conversion, MP4 remux, AV1 fallback guidance, M4A extraction, task dialog, aggregate progress, cancellation and wide/compact layout");
                     }
                     catch (Exception ex) { File.WriteAllText(report, ex.ToString()); Environment.ExitCode = 1; }
                     finally { Close(); }
                 };
+            }
+        }
+        async Task CheckMinimizeRestore()
+        {
+            // A transparent child may ask its collapsed parent to paint with a nonempty clip.
+            using(var bitmap=new Bitmap(80,40))
+            using(var graphics=Graphics.FromImage(bitmap))
+            using(var paint=new PaintEventArgs(graphics,new Rectangle(Point.Empty,bitmap.Size)))
+            {
+                foreach(var control in new Control[]{new MeshPanel(),new Meter{Value=50},new WorkflowStrip(),
+                    new MediaGlyph(),new SoftButton{Symbol="link"},new LinkSculpture()})
+                using(control)
+                {
+                    var method=control.GetType().GetMethod(control is MeshPanel?"OnPaintBackground":"OnPaint",
+                        System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic);
+                    foreach(var size in new[]{Size.Empty,new Size(0,40),new Size(80,0),new Size(1,1),bitmap.Size})
+                    {
+                        control.ClientSize=size;
+                        method.Invoke(control,new object[]{paint});
+                    }
+                }
+            }
+            var original=ClientSize;
+            for(int i=0;i<2;i++)
+            {
+                WindowState=FormWindowState.Minimized;
+                await Task.Delay(350);
+                if(WindowState!=FormWindowState.Minimized)throw new Exception("Window did not minimize");
+                SendMessage(Handle,0x112,(IntPtr)0xF120,IntPtr.Zero); // WM_SYSCOMMAND / SC_RESTORE
+                await Task.Yield();
+                if(WindowState!=FormWindowState.Normal || ClientSize!=original)throw new Exception("Window did not restore its size");
+                Refresh();
+                ValidateInterfaceLayout();
+            }
+            using(var bitmap=new Bitmap(surface.Width,surface.Height))
+            {
+                surface.DrawToBitmap(bitmap,surface.ClientRectangle);
+                for(int y=4;y<bitmap.Height;y+=13)
+                for(int x=0;x<bitmap.Width;x++)
+                    if(bitmap.GetPixel(x,y).ToArgb()==Color.Red.ToArgb())throw new Exception("Paint error marker after restoring window");
             }
         }
         void CheckGalleryControls()
@@ -318,10 +363,12 @@ namespace LinkHarbor
             clearLink.Enabled=!busy && (url.TextLength>0 || jobs.Count>0);
             clearCookies.Enabled=!busy && cookieFiles.Length>0;
             RefreshPlayback();
-            mode.Enabled = !busy && media != null;
-            quality.Enabled = !busy && media != null && mode.SelectedIndex == 0 && jobs.Any(j=>j.Media!=null&&j.Media.HasVideo&&j.Snapshot().State!=JobState.Duplicate);
+            bool deferred=authorFolder!=null && jobs.Any(j=>j.DeferredParse && j.Media==null);
+            mode.Enabled = !busy && (media!=null || authorFolder!=null);
+            quality.Enabled = mode.Enabled && mode.SelectedIndex==0 && (deferred || jobs.Any(j=>j.Media!=null&&j.Media.HasVideo&&j.Snapshot().State!=JobState.Duplicate));
             videoCodec.Enabled=quality.Enabled;
-            download.Enabled = !busy && jobs.Any(j=>j.Media!=null&&j.Snapshot().State!=JobState.Duplicate&&(mode.SelectedIndex==0?(j.Media.HasVideo||j.Media.HasImages):j.Media.HasAudio));
+            download.Enabled = !busy && (deferred || jobs.Any(j=>j.Media!=null && j.Snapshot().State!=JobState.Duplicate &&
+                (mode.SelectedIndex==0?(j.Media.HasVideo||j.Media.HasImages):j.Media.HasAudio)));
             var audioHints = new[]{"保留原音频编码，避免再次压缩", "转换为 MP3，方便在更多设备播放", "优先直接提取 AAC 音轨，其他音轨转为 AAC"};
             var videoHints = new[]{"原始编码：不转码，合并为 MKV，单文件保留原格式", "转为 H.264 + AAC / MP4，兼容性较好", "转为 H.265 + AAC / MP4，需要播放器支持", "直接封装源 H.264 和 AAC，保留画质与音质", "下载源站已有的 AV1，封装为 MP4", "转为 AV1 + AAC / MP4，软件转码可能较慢"};
             modeHint.Text = mode.SelectedIndex!=0?audioHints[mode.SelectedIndex-1]:media!=null && media.HasImages && !quality.Enabled?"保存原图与实况短片，可用配乐可切换到音频模式":videoHints[videoCodec.SelectedIndex];

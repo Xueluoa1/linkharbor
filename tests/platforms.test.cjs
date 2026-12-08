@@ -5,6 +5,229 @@ const {importedCookies,cookieJar,configurePage,saveBilibiliCookies,resolve}=requ
 const fs=require('node:fs'),path=require('node:path'),os=require('node:os');
 const {spawn,execFileSync}=require('node:child_process');
 const vm=require('node:vm');
+const authors=require('../tools/author-works.cjs');
+test('author lists keep published titles and use post text when no title exists',()=>{
+    const cases=[
+        ['douyin',{aweme_list:[{aweme_id:'11',item_title:'剪辑 <预告片>',desc:'分享文案'}]},'剪辑 <预告片>'],
+        ['xiaohongshu',{notes:[{id:'a',note_card:{display_title:' ',desc:'正文里的内容'}}]},'正文里的内容'],
+        ['xiaohongshu',{notes:[{id:'a',display_title:'外层标题',note_card:{type:'video'}}]},'外层标题'],
+        ['kuaishou',{visionProfilePhotoList:{feeds:[{photo:{id:'a',caption:'a'},caption:'外层作品文案'}]}},'外层作品文案'],
+        ['weibo',{list:[{idstr:'1',text:'<br>',title:{},page_info:{media_info:{},page_title:'公开的视频标题'}}]},'公开的视频标题'],
+        ['weibo',{list:[{idstr:'2',text:'<b>图文 &amp; 正文</b>',pics:[{}]}]},'图文 & 正文'],
+        ['douyin',{aweme_list:[{aweme_id:'11',desc:' '}]},'作品 11'],
+    ];
+    for(const [site,data,expected] of cases)assert.equal(authors.extract(site,data,'test').items[0].title,expected,site);
+    const items=new Map();
+    authors.merge(items,{id:'a',url:'https://example.com/a',title:'a'},1);
+    authors.merge(items,{id:'a',url:'https://example.com/a',title:'补回标题'},1);
+    assert.equal(items.get('a').title,'补回标题');
+});
+test('profile feed captions match visible X, Instagram and TikTok posts by ID',async()=>{
+    const cases=[
+        ['twitter','https://x.com/author','https://x.com/author/status/123','https://x.com/i/api/graphql/hash/UserMedia',
+            {entries:[{rest_id:'123',legacy:{full_text:'简略文案'},note_tweet:{note_tweet_results:{result:{text:'完整长帖'}}}},
+                {rest_id:'456',legacy:{full_text:'另一条帖子'}}]},'完整长帖'],
+        ['instagram','https://www.instagram.com/author/','https://www.instagram.com/p/AbC/',
+            'https://www.instagram.com/graphql/query/',{edges:[{node:{shortcode:'AbC',edge_media_to_caption:{edges:[{node:{text:'摄影笔记'}}]}}},
+                {node:{code:'Another',caption:{text:'另一张照片'}}}]},'摄影笔记'],
+        ['tiktok','https://www.tiktok.com/@author','https://www.tiktok.com/@author/photo/123',
+            'https://www.tiktok.com/api/post/item_list/',{itemList:[{id:'123',imagePost:{title:'相册标题'},desc:'分享文案'},
+                {id:'124',desc:'另一个视频'}]},'相册标题'],
+    ];
+    for(const [site,url,work,endpoint,data,title] of cases){
+        let listener;
+        async function command(method,params={}){
+            if(method==='Browser.getVersion')return {userAgent:'Chrome/test'};
+            if(method==='Page.navigate'){
+                await listener({method:'Network.responseReceived',params:{requestId:'1',response:{url:endpoint,status:200}}});
+                await listener({method:'Network.loadingFinished',params:{requestId:'1'}});
+            }
+            if(method==='Network.getResponseBody')return {body:JSON.stringify(data)};
+            if(method==='Runtime.evaluate' && params.returnByValue)return {result:{value:{url,links:[{url:work,title:'封面文字'}],payloads:[],end:true}}};
+            return {};
+        }
+        const page=await authors.collectPage(site,url,'',30,Date.now()+5000,command,fn=>{listener=fn;},()=>true,async()=>{});
+        assert.deepEqual(page.items.map(i=>i.title),[title],site);
+    }
+});
+test('Instagram initial grid uses the matching post caption, not its generated cover description',()=>{
+    const profile='https://www.instagram.com/nasa/';
+    const links=['abc','silent'].map(id=>({
+        href:profile+'p/'+id+'/',pathname:'/nasa/p/'+id+'/',title:'',getAttribute:()=>null,closest:()=>null,
+        querySelector:sel=>sel.includes('img')?{alt:'Video by NASA on December 06, 2026.'}:null,
+        childElementCount:1,textContent:'200K',
+    }));
+    const list={querySelectorAll:()=>links};
+    const document={title:'NASA',body:{innerText:''},querySelector:sel=>sel.includes('#app')?list:null,
+        querySelectorAll:()=>[{textContent:JSON.stringify({items:[
+            {code:'abc',caption:{text:'Hey, twin!'}},{code:'unlisted',caption:{text:'Other account'}},
+        ]})}]};
+    const page=vm.runInNewContext('('+authors.snapshot+')("instagram")',{document,window:{},URL,location:new URL(profile)});
+    assert.deepEqual(Array.from(page.captions,row=>Array.from(row)),[['abc','Hey, twin!']]);
+    assert.equal(authors.linkItem('instagram',page.links[1]).title,'作品 silent');
+});
+test('bundled yt-dlp preserves Bilibili space titles across flat playlist pages',()=>{
+    const bundled=path.resolve(__dirname,'../tools');
+    const output=execFileSync(path.join(bundled,'yt-dlp.exe'),[
+        '--ignore-config','--no-plugin-dirs','--plugin-dirs',path.join(bundled,'catalog-plugins'),
+        '--plugin-dirs',path.join(__dirname,'catalog-plugins'),'--flat-playlist','--dump-single-json',
+        '--skip-download','--encoding','utf-8','--','linkharbor-fixture:42/video',
+    ],{encoding:'utf8',windowsHide:true,timeout:15000});
+    assert.deepEqual(JSON.parse(output).entries.map(row=>[row.id,row.title||null]),[
+        ['BV1cHk6zzEXA','第一条 · 星叙'],['BV19ayzzfE7r',null],['BV1akynzgEbt','第三条 · 教程'],
+    ]);
+});
+test('Bilibili browser fallback reads the card title next to the cover link',()=>{
+    const url='https://www.bilibili.com/video/BV1cHk6zzEXA';
+    const title='星叙 v1.4.5 更新';
+    const label={getAttribute:name=>name==='title'?title:null,textContent:'星叙…'};
+    const card={querySelector:selector=>selector.includes('.bili-video-card__title')?label:null};
+    const cover={href:url,closest:selector=>selector.includes('.bili-video-card')?card:null};
+    const list={querySelectorAll:()=>[cover]};
+    const document={title:'作者的个人空间',body:{innerText:''},querySelector:selector=>selector.includes('#app')?list:null};
+    const page=vm.runInNewContext('('+authors.snapshot+')("bilibili")',{
+        window:{},document,location:new URL('https://space.bilibili.com/42/video'),
+    });
+    assert.equal(authors.linkItem('bilibili',page.links[0]).title,title);
+});
+test('author feeds distinguish Douyin videos and galleries and keep ready media',()=>{
+    const video={aweme_id:'23',desc:'标题',video:{duration:2000,play_addr:{url_list:['https://v.douyinvod.com/play']}}};
+    const gallery={aweme_id:'24',images:[{url_list:['https://p.douyinpic.com/img']}]};
+    const page=authors.extract('douyin',{aweme_list:[video,gallery],has_more:0},'test');
+    assert.deepEqual(page.items.map(i=>[i.kind,i.duration,i.url]),[
+        ['video',2,'https://www.douyin.com/video/23'],['gallery',0,'https://www.douyin.com/note/24']]);
+    assert.equal(JSON.parse(page.items[0].preResolvedInfoJson).id,'23'); assert.equal(page.ended,true);
+});
+test('Xiaohongshu author listings and DOM links preserve signed note links after deduplication',()=>{
+    const item=authors.extract('xiaohongshu',{data:{notes:[{note_id:'abc',display_title:'笔记',type:'normal'}]}},'ua').items[0];
+    const signed=authors.linkItem('xiaohongshu',{url:'https://www.xiaohongshu.com/user/profile/u/abc?xsec_token=%2B%2F%3D'});
+    const list=new Map();authors.merge(list,item,120);authors.merge(list,signed,120);
+    assert.equal(list.size,1);assert.equal(list.get('abc').url,'https://www.xiaohongshu.com/explore/abc?xsec_token=%2B%2F%3D&xsec_source=pc_user');
+    const feed=authors.extract('xiaohongshu',{data:{notes:[{noteId:'abc',xsecToken:'+/=',noteCard:{type:'video'}}]}});
+    assert.equal(feed.items[0].url,signed.url);assert.equal(feed.items[0].kind,'video');
+    assert.equal(authors.linkItem('xiaohongshu',{url:'https://me:pw@www.xiaohongshu.com/explore/a'}),null);
+});
+test('Kuaishou, Weibo and Bilibili profile lists emit only supported media',()=>{
+    const ks=authors.extract('kuaishou',{data:{visionProfilePhotoList:{feeds:[{photo:{id:'3xy',caption:'作品',duration:4500}}],pcursor:'no_more'}}});
+    assert.equal(ks.items[0].url,'https://www.kuaishou.com/short-video/3xy');assert.equal(ks.items[0].duration,4.5);assert.equal(ks.ended,true);
+    const wb=authors.extract('weibo',{data:{cards:[{mblog:{mblogid:'abc',text:'<b>标题</b>',pics:[{}]}},
+        {mblog:{idstr:'22',text:'无媒体'}},{mblog:{idstr:'33',page_info:{media_info:{duration:4}}}}]}});
+    assert.deepEqual(wb.items.map(w=>[w.title,w.kind,w.id]),[['标题','gallery','abc'],['作品 33','video','33']]);
+    const bili=authors.extract('bilibili',{data:{list:{vlist:[{bvid:'BV1abc',length:'1:23',title:'作品'}]},page:{ps:10,pn:1,count:1}}});
+    assert.equal(bili.items[0].duration,83);assert.equal(bili.items[0].url,'https://www.bilibili.com/video/BV1abc');assert.equal(bili.ended,true);
+    assert.match(authors.notice(12,true),/12.*授权/);assert.match(authors.notice(0,true),/未能获取/);
+    assert.equal(authors.profile('douyin',new URL('https://www.douyin.com/user/self?modal_id=42')),false);
+});
+
+test('author browser collection preserves partial results at verification and distinguishes single redirects',async()=>{
+    const url='https://www.xiaohongshu.com/user/profile/123';
+    async function run(pages,feed){
+        let callback,at=0,scrolls=0;
+        async function command(method,params={}){
+            if(method==='Browser.getVersion')return {userAgent:'HeadlessChrome/test'};
+            if(method==='Page.navigate' && feed){
+                await callback({method:'Network.responseReceived',params:{requestId:'1',response:{url:'https://www.xiaohongshu.com/api/sns/web/v1/user_posted',status:200}}});
+                await callback({method:'Network.loadingFinished',params:{requestId:'1'}});
+            }
+            if(method==='Network.getResponseBody')return {body:JSON.stringify(feed)};
+            if(method==='Runtime.evaluate'){
+                if(!params.returnByValue){scrolls++;return {};}
+                return {result:{value:{url,links:[],payloads:[],...pages[Math.min(at++,pages.length-1)]}}};
+            }
+            return {};
+        }
+        const catalog=await authors.collectPage('xiaohongshu','https://xhslink.com/a','',120,Date.now()+5000,
+            command,fn=>{callback=fn;},()=>true,async()=>{});
+        return {catalog,scrolls};
+    }
+    const {catalog,scrolls}=await run([{}, {blocked:true}],{data:{notes:[{note_id:'abc',title:'笔记',type:'normal'}],has_more:true}});
+    assert.equal(scrolls,1);assert.equal(catalog.items.length,1);assert.match(catalog.notice,/1.*登录/);
+    await assert.rejects(run([{blocked:true}]),/未能获取公开作品/);
+    const single=await run([{url:'https://www.xiaohongshu.com/explore/123?a=b'}]);
+    assert.deepEqual(single.catalog,{redirectType:'single',resolvedUrl:'https://www.xiaohongshu.com/explore/123?a=b'});
+    const idle=await run([{}]);assert.equal(idle.scrolls,4);
+});
+test('Douyin reports a verification prompt after cookie import and a delayed empty profile shell',async t=>{
+    const url='https://www.douyin.com/user/test-author?from_tab_name=main';
+    const dir=fs.mkdtempSync(path.join(os.tmpdir(),'linkharbor-cookie-test-'));
+    t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+    const file=path.join(dir,'cookies.txt');
+    fs.writeFileSync(file,'# Netscape HTTP Cookie File\n.douyin.com\tTRUE\t/\tTRUE\t0\ttest\tfixture\n');
+    let imported=0,polls=0;
+    async function command(method,params={}){
+        if(method==='Browser.getVersion')return {userAgent:'Chrome/test'};
+        if(method==='Network.setCookies')imported=params.cookies.length;
+        if(method==='Runtime.evaluate' && params.returnByValue)
+            return {result:{value:{url,links:[],payloads:[],blocked:++polls===8}}};
+        return {};
+    }
+    await assert.rejects(authors.collectPage('douyin',url,file,120,Date.now()+10000,command,()=>{},()=>true,async()=>{}),
+        e=>e.code==='DOUYIN_VERIFICATION_REQUIRED' && /已导入 1 条抖音 Cookie/.test(e.message));
+    assert.equal(imported,1);
+    assert.equal(polls,8);
+});
+test('manual Douyin verification resumes in the same tab and waits for the requested profile',async()=>{
+    const url='https://www.douyin.com/user/test-author?from_tab_name=main';
+    let polls=0,navigations=0,scrolls=0;
+    const gateStates=[];
+    const cards=[{url:'https://www.douyin.com/video/123',title:'作品的真实标题'}];
+    async function command(method,params={}){
+        if(method==='Browser.getVersion')return {userAgent:'Chrome/test'};
+        if(method==='Page.navigate'){assert.equal(params.url,url);navigations++;}
+        if(method==='Network.setUserAgentOverride')assert.fail('interactive browser should use its own identity');
+        if(method==='Runtime.evaluate'){
+            if(!params.returnByValue){scrolls++;return {};}
+            polls++;
+            const location=new URL(polls===1?'https://www.douyin.com/passport/login':polls===2?'https://www.douyin.com/user/other':url);
+            if(polls>=5)return {result:{value:{url,links:cards,payloads:[],end:true}}};
+            const document={body:{innerText:polls===3?'请完成安全验证':''},querySelectorAll:()=>[],querySelector:()=>null};
+            const page=vm.runInNewContext(params.expression,{location,document,window:{},URL});
+            gateStates.push(Boolean(page.blocked));
+            return {result:{value:page}};
+        }
+        return {};
+    }
+    const catalog=await authors.collectPage('douyin',url,'',120,Date.now()+10000,command,()=>{},()=>true,async()=>{},true);
+    assert.deepEqual(catalog.items.map(i=>[i.id,i.title]),[['123','作品的真实标题']]);
+    assert.equal(navigations,1);
+    assert.equal(scrolls,0);
+    assert.deepEqual(gateStates,[true,true,true,false]);
+    assert.equal(catalog.notice,'');
+});
+test('Douyin reads only the works panel after the verification iframe becomes hidden',()=>{
+    const location=new URL('https://www.douyin.com/user/author');
+    const card={href:'https://www.douyin.com/video/123',title:'作者作品',childElementCount:1,
+        closest:()=>null,querySelector:()=>null,getAttribute:()=>null};
+    let width=320,shown=true;
+    const iframe={getBoundingClientRect:()=>({width,height:180}),checkVisibility:()=>shown};
+    const list={querySelectorAll:()=>[card]};
+    const document={body:{innerText:'',querySelectorAll:()=>[card,{...card,href:'https://www.douyin.com/video/987'}]},
+        querySelectorAll:()=>[iframe],querySelector:s=>s==='[data-e2e="user-post-list"]'?list:null};
+    function read(){return vm.runInNewContext('('+authors.snapshot+')("douyin")',{location,document,window:{},URL});}
+    assert.equal(read().blocked,true);
+    shown=false;
+    assert.deepEqual(Array.from(read().links,l=>l.url),[card.href]);
+    width=0;shown=true;
+    assert.equal(read().blocked,false);
+});
+test('manual Douyin verification reports an expired wait and accepts an explicitly empty profile',async()=>{
+    const url='https://www.douyin.com/user/test-author';
+    const command=async (method,params={})=>{
+        if(method==='Browser.getVersion')return {userAgent:'Chrome/test'};
+        if(method==='Runtime.evaluate' && params.returnByValue)return {result:{value:{url,payloads:[],links:[],end:true}}};
+        return {};
+    };
+    function run(deadline){return authors.collectPage('douyin',url,'',120,deadline,command,()=>{},()=>true,async()=>{},true);}
+    await assert.rejects(run(Date.now()),/等待超时/);
+    assert.deepEqual((await run(Date.now()+10000)).items,[]);
+});
+test('fallback lists recognize X, Instagram and TikTok works and reject unrelated destinations',()=>{
+    for(const [site,url,id] of [['twitter','https://x.com/user/status/42','42'],
+        ['instagram','https://www.instagram.com/user/reel/abc/','abc'],['tiktok','https://www.tiktok.com/@user/photo/11','11']]){
+        assert.equal(authors.linkItem(site,{url}).id,id);
+    }
+    assert.equal(authors.linkItem('instagram',{url:'https://evil.example/p/abc/'}),null);
+});
 test('page requests and both media adapters use the same browser UA',async ()=>{
     for(const product of ['HeadlessChrome/158.0','Chrome/158.0']){
         const calls=[];

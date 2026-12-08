@@ -43,6 +43,7 @@ class BatchTests
         string folder=Path.GetFullPath(Path.Combine("test-output","batch-"+Guid.NewGuid().ToString("N")));Directory.CreateDirectory(folder);
         string cookie=Path.Combine(folder,"fixture-cookies.txt"),cookieText="# Netscape HTTP Cookie File\r\n127.0.0.1\tFALSE\t/\tFALSE\t0\tfixture\ttest\r\n";File.WriteAllText(cookie,cookieText);
         CheckSiteCookies(folder);
+        await CheckDeferred(runner,origin,folder);
         await CheckGallery(engine,origin,folder);
         await CheckMixedSiteDownloads(runner,origin,folder);
         await runner.ParseAsync(jobs,"",cookie,CancellationToken.None);
@@ -99,6 +100,28 @@ class BatchTests
         Check(mixed[0].Snapshot().State==JobState.Failed&&mixed[1].Snapshot().State==JobState.Complete,"download failure does not cancel other tasks");
     }
 
+    static async Task CheckDeferred(BatchRunner runner,string origin,string folder)
+    {
+        string dest=BatchRunner.AuthorFolder(folder,"CON.txt.. ");
+        Check(Path.GetDirectoryName(dest)==folder && Path.GetFileName(dest)=="_CON.txt","author folder stays inside base and cleans device names");
+        var jobs=Enumerable.Range(0,5).Select(i=>BatchJob.FromAuthorWork(i+1,new AuthorWorkItem{Title="作者作品 "+i,
+            Kind="video",Url=origin+"/slow-"+(char)('a'+i)+".mp4"})).ToArray();
+        Check(jobs.All(j=>j.Media==null && j.DeferredParse) && jobs[0].Snapshot().Title=="作者作品 0","author tasks queued with titles and no initial parse");
+        var run=runner.DownloadAsync(jobs,dest,"","","video",720,CancellationToken.None);
+        bool overlaps=false;int peak=0;
+        while(!run.IsCompleted){
+            var states=jobs.Select(j=>j.Snapshot().State).ToArray();
+            peak=Math.Max(peak,states.Count(s=>s==JobState.Parsing || s==JobState.Downloading || s==JobState.Processing));
+            overlaps|=states.Contains(JobState.Queued) && states.Contains(JobState.Downloading);
+            await Task.Delay(40);
+        }
+        await run;
+        Check(peak==3 && overlaps && jobs.All(j=>j.Snapshot().State==JobState.Complete && File.Exists(j.Snapshot().File) &&
+            Path.GetDirectoryName(j.Snapshot().File)==dest),"deferred parses flow straight into downloads in the same three slots");
+        var twins=Enumerable.Range(1,2).Select(i=>BatchJob.FromAuthorWork(i,new AuthorWorkItem{Url=origin+"/video.mp4",Kind="video",Title="重复"})).ToArray();
+        await runner.DownloadAsync(twins,dest,"","","video",0,CancellationToken.None);
+        Check(twins.Count(j=>j.Snapshot().State==JobState.Duplicate)==1 && twins.Count(j=>j.Snapshot().State==JobState.Complete)==1,"concurrent author tasks deduplicate after resolving identity");
+    }
     static async Task CheckGallery(Engine engine,string origin,string folder)
     {
         var runner=new BatchRunner(engine,Path.GetFullPath("tests/gallery-http.cjs"));

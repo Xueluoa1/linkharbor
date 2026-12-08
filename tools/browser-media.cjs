@@ -68,15 +68,18 @@ function browserPaths() {
 }
 async function resolve(adapter,input,root,proxy='',cookieFile='') {
     const url=adapter.normalize(input);
+    return withProfile(root,cookieFile,19000,(exe,profile,deadline)=>visit(adapter,url,exe,profile,proxy,cookieFile,deadline));
+}
+async function withProfile(root,cookieFile,budget,inspect) {
     fs.mkdirSync(root,{recursive:true});
-    const deadline=Date.now()+19000;
+    const deadline=Date.now()+budget;
     let reason;
     for(const browser of browserPaths()) {
         // Imported cookies belong to this run; clearing a binding must not leave them in the login profile.
         const profile=cookieFile?fs.mkdtempSync(path.join(root,'import-')):path.join(root,browser.name);
         try {
             fs.mkdirSync(profile,{recursive:true});
-            return await visit(adapter,url,browser.exe,profile,proxy,cookieFile,deadline);
+            return await inspect(browser.exe,profile,deadline);
         } catch(error) {
             if(!error.startup || Date.now()>=deadline) throw error;
             reason=error;
@@ -86,18 +89,19 @@ async function resolve(adapter,input,root,proxy='',cookieFile='') {
     }
     throw reason;
 }
-async function withBrowser(exe,profile,proxy,deadline,inspect) {
+async function withBrowser(exe,profile,proxy,deadline,inspect,visible=false) {
     // Use the debugging pipe inherited by this process. No listening port, stale port file or attachment to another window.
-    const flags=['--headless=new','--no-first-run','--no-default-browser-check','--disable-extensions','--disable-background-mode',
+    const flags=['--no-first-run','--no-default-browser-check','--disable-extensions','--disable-background-mode',
         '--remote-debugging-pipe','--autoplay-policy=no-user-gesture-required','--mute-audio','--window-size=1280,800',
         '--user-data-dir='+profile,proxy?'--proxy-server='+proxy.replace(/^socks5h:/i,'socks5:'):'--no-proxy-server','about:blank'];
-    const child=spawn(exe,flags,{stdio:['ignore','ignore','ignore','pipe','pipe'],windowsHide:true});
+    if(!visible)flags.unshift('--headless=new');
+    const child=spawn(exe,flags,{stdio:['ignore','ignore','ignore','pipe','pipe'],windowsHide:!visible});
     const pending=new Map();
     let sequence=0,sessionId,buffer=Buffer.alloc(0),startup=true,closed=false,finished=false,onEvent;
     let fail;
     const interrupted=new Promise((_,reject)=>{fail=reject;});
     const timer=setTimeout(()=>fail(Error(startup?'浏览器未就绪，请先关闭拾链的授权窗口。':
-        '浏览器操作超时，请检查网络或重新打开网页登录授权。')),Math.max(1,deadline-Date.now()));
+        visible?'等待抖音主页验证超时，请重新解析。':'浏览器操作超时，请检查网络或重新打开网页登录授权。')),Math.max(1,deadline-Date.now()));
     const startTimer=setTimeout(()=>{if(startup)fail(Error('初始化浏览器网络监听超时。'))},6000);
     function command(method,params={},useSession=true) {
         if(closed) return Promise.reject(Error('网页解析浏览器已关闭。'));
@@ -109,7 +113,7 @@ async function withBrowser(exe,profile,proxy,deadline,inspect) {
     }
     function disconnected() {
         closed=true;
-        const error=Error('独立浏览器已关闭或正在其他窗口使用，请关闭授权窗口后重试。');
+        const error=Error(visible && !startup?'验证窗口已关闭，可以重新解析抖音主页。':'独立浏览器已关闭或正在其他窗口使用，请关闭授权窗口后重试。');
         fail(error);
         for (const call of pending.values()) call.reject(error);
         pending.clear();
@@ -122,6 +126,8 @@ async function withBrowser(exe,profile,proxy,deadline,inspect) {
             if(call){pending.delete(m.id);if(m.error)call.reject(Error(m.error.message));else call.resolve(m.result);}
             return;
         }
+        if(visible && !finished && sessionId && m.method==='Target.detachedFromTarget' && m.params.sessionId===sessionId)
+            fail(Error('验证标签页已关闭，可以重新解析抖音主页。'));
         if(onEvent && sessionId && m.sessionId===sessionId && !finished) await onEvent(m);
     }
     child.stdio[4].on('data',chunk=>{
@@ -133,8 +139,10 @@ async function withBrowser(exe,profile,proxy,deadline,inspect) {
         }
     });
     async function start(){
-        const {targetId}=await command('Target.createTarget',{url:'about:blank'},false);
+        const blank=visible && (await command('Target.getTargets',{},false)).targetInfos.find(t=>t.type==='page' && t.url==='about:blank');
+        const {targetId}=blank || await command('Target.createTarget',{url:'about:blank'},false);
         sessionId=(await command('Target.attachToTarget',{targetId,flatten:true},false)).sessionId;
+        if(visible)await command('Target.activateTarget',{targetId},false);
         startup=false;
         return inspect(command,fn=>{onEvent=fn;},()=>!finished && !closed);
     }
@@ -147,11 +155,12 @@ async function withBrowser(exe,profile,proxy,deadline,inspect) {
         child.stdio[3].destroy();child.stdio[4].destroy();
     }
 }
-async function configurePage(command) {
+async function configurePage(command,visible=false) {
     const rawUa=(await command('Browser.getVersion',{},false)).userAgent;
-    const ua=rawUa.replace(/HeadlessChrome\//g,'Chrome/');
     await command('Page.enable');
     await command('Network.enable');
+    if(visible)return rawUa;
+    const ua=rawUa.replace(/HeadlessChrome\//g,'Chrome/');
     // Chromium adds the HTTP quality weights to this ordered language list.
     await command('Network.setUserAgentOverride',{userAgent:ua,acceptLanguage:'zh-CN,zh'});
     return ua;
@@ -240,4 +249,4 @@ if(require.main===module){
         exportCookies(...args).catch(e=>{console.error(e.message);process.exitCode=1;});
     else {console.error('缺少 B 站网页登录授权参数。');process.exitCode=1;}
 }
-module.exports={domainMatches,safeMedia,importedCookies,cookieJar,configurePage,saveBilibiliCookies,resolve,cli,withBrowser,browserPaths};
+module.exports={domainMatches,safeMedia,importedCookies,cookieJar,configurePage,saveBilibiliCookies,resolve,cli,withProfile,withBrowser,browserPaths};

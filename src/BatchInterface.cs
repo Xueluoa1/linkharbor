@@ -14,6 +14,7 @@ namespace LinkHarbor
         readonly List<BatchJob> jobs=new List<BatchJob>();
         string parsedInput="",batchPhase="";
         System.Windows.Forms.Timer batchTimer;
+        string authorFolder, authorLabel;
         Form taskDialog;
         DataGridView taskGrid;
         Label taskSummary;
@@ -29,13 +30,37 @@ namespace LinkHarbor
         }
         void ClearBatch()
         {
-            jobs.Clear();parsedInput="";media=null;completedFile="";ResetMedia();
+            jobs.Clear();parsedInput="";authorFolder=null;authorLabel=null;media=null;completedFile="";ResetMedia();
             meter.Value=0;meter.Invalidate();percent.Text="—";RefreshTaskDialog();
         }
         async Task ParseMedia(CancellationToken token)
         {
             ClearBatch();log.Clear();
             var links=Arguments.SplitLinks(url.Text);parsedInput=url.Text;
+            if(links.Count==1 && (Arguments.IsAuthorUrl(links[0]) || Arguments.IsShortShareUrl(links[0])))
+            {
+                var runner=new BatchRunner(engine);
+                string link=links[0],connection=proxy.Text;
+                var bindings=cookieFiles.ToArray();
+                bool direct=bypassDomestic.Checked;
+                Func<int,CancellationToken,Task<AuthorCatalog>> fetch=async (limit,ct)=>{
+                    try{return await runner.ParseAuthorAsync(link,connection,bindings,direct,limit,ct);}
+                    catch(AuthorVerificationRequiredException ex)
+                    {
+                        ct.ThrowIfCancellationRequested();
+                        var owner=Form.ActiveForm??this;
+                        if(MessageBox.Show(owner,ex.Message+"\r\n\r\n现在打开这个作者主页吗？请在浏览器里完成验证，回到作者的作品列表并保持窗口打开。拾链会自动读取作品。",
+                            "抖音主页验证",MessageBoxButtons.YesNo,MessageBoxIcon.Question)!=DialogResult.Yes)throw new OperationCanceledException();
+                    }
+                    ct.ThrowIfCancellationRequested();
+                    SetStatus("等待抖音网页验证","请在浏览器里完成验证并回到作者主页，拾链会继续读取作品。");
+                    return await runner.ParseAuthorAsync(link,connection,bindings,direct,limit,ct,true);
+                };
+                SetStatus("正在获取作者作品列表…","正在读取主页中的公开作品。");
+                var catalog=await fetch(120,token);
+                token.ThrowIfCancellationRequested();
+                if(catalog!=null){await SelectAuthorWorks(catalog,fetch,token);return;}
+            }
             for(int i=0;i<links.Count;i++)jobs.Add(new BatchJob(i+1,links[i]));
             batchPhase="parse";RefreshBatchView();
             try{await new BatchRunner(engine).ParseAsync(jobs,proxy.Text,cookieFiles,token,bypassDomestic.Checked);}
@@ -44,6 +69,45 @@ namespace LinkHarbor
             int failed=jobs.Count(j=>j.Snapshot().State==JobState.Failed);
             if(ready==0){SetError("没有可下载的视频。点击左侧下载图标查看每条链接的原因。");return;}
             SetStatus("解析完成",String.Format("可下载 {0} 项{1}；选择内容后点击“开始下载”。",ready,failed>0?"，失败 "+failed+" 项":""));
+        }
+        async Task SelectAuthorWorks(AuthorCatalog catalog,Func<int,CancellationToken,Task<AuthorCatalog>> fetch,CancellationToken token)
+        {
+            if(catalog.Items.Count==0){SetStatus("未找到公开作品",String.IsNullOrEmpty(catalog.Notice)?"请确认主页可访问，并检查账号权限。":catalog.Notice);return;}
+            SetStatus("请选择作者作品","在弹窗中选择作品、画质和格式。");
+            var current=quality.SelectedItem as Quality;
+            using(var dialog=new AuthorDialog(catalog,mode,videoCodec,current==null?0:current.Height,uiScale,Font,TextFont(17,true),fetch,token))
+            {
+                dialog.Icon=Icon;
+                using(token.Register(()=>OnUi(()=>{if(!dialog.IsDisposed)dialog.Close();})))
+                {
+                    if(dialog.ShowDialog(this)!=DialogResult.OK){SetStatus("已取消选择","可以重新解析作者主页。");return;}
+                }
+                token.ThrowIfCancellationRequested();
+                var chosen=dialog.SelectedWorks;
+                string destination=dialog.UseSubfolder?BatchRunner.AuthorFolder(folder.Text,catalog.AuthorName):BatchRunner.CheckedAuthorDirectory(folder.Text);
+                for(int i=0;i<chosen.Count;i++)jobs.Add(BatchJob.FromAuthorWork(i+1,chosen[i]));
+                authorFolder=destination;
+                authorLabel=String.IsNullOrWhiteSpace(catalog.AuthorName)?"作者":catalog.AuthorName;
+                mode.SelectedIndex=dialog.ModeIndex;videoCodec.SelectedIndex=dialog.CodecIndex;
+                quality.Items.Clear();
+                foreach(int h in AuthorDialog.Heights)quality.Items.Add(new Quality{Label=h==0?"最佳可用画质":"最高 "+h+"p",Height=h});
+                quality.SelectedIndex=Array.IndexOf(AuthorDialog.Heights,dialog.HeightLimit);
+            }
+            mediaTitle.Text=authorLabel+" · 已选 "+jobs.Count+" 个作品";
+            mediaMeta.Text="最多同时处理 3 个作品，点击左侧下载图标查看详情。";
+            RefreshTaskDialog();
+            await DownloadJobs(jobs,token);
+        }
+        async Task CheckAuthorDialog()
+        {
+            var catalog=new AuthorCatalog{AuthorName="示例作者",Platform="YouTube",Truncated=true};
+            foreach(var kind in new[]{"video","gallery","short"})
+                catalog.Add(new AuthorWorkItem{Id=kind,Url="https://example.com/"+kind,Title=kind=="video"?"查找作品":kind,Kind=kind},120);
+            using(var dialog=new AuthorDialog(catalog,mode,videoCodec,0,uiScale,Font,TextFont(17,true),(limit,ct)=>{
+                catalog.Add(new AuthorWorkItem{Id="more",Url="https://example.com/more",Title="更多作品"},limit);
+                catalog.Truncated=false;return Task.FromResult(catalog);
+            },CancellationToken.None))
+            {dialog.Show(this);await dialog.SmokeCheck();dialog.Close();}
         }
         void RefreshMediaSummary()
         {
@@ -75,7 +139,7 @@ namespace LinkHarbor
             finally
             {
                 batchPhase="";
-                if(needsParse)
+                if(needsParse && authorFolder==null)
                 {
                     RefreshMediaSummary();
                     int index=quality.Items.FindIndex(q=>q is Quality && ((Quality)q).Height==height);
@@ -88,13 +152,13 @@ namespace LinkHarbor
         }
         async Task DownloadJobs(IList<BatchJob> targets,CancellationToken token)
         {
-            if(media==null||parsedInput!=url.Text)throw new InvalidOperationException("请先解析当前链接。");
+            if((media==null && authorFolder==null)||parsedInput!=url.Text)throw new InvalidOperationException("请先解析当前链接。");
             string modeName = new[]{"video","audio","mp3","m4a"}[mode.SelectedIndex];
             var q=quality.SelectedItem as Quality;
             batchPhase="download";
             string codec = new[]{"original","h264","h265","mp4-copy","av1-copy","av1"}[videoCodec.SelectedIndex];
-            try{await new BatchRunner(engine).DownloadAsync(targets,folder.Text,proxy.Text,cookieFiles,modeName,q==null?0:q.Height,token,codec,bypassDomestic.Checked,
-                jobs.Count(j=>j.Media!=null && j.Snapshot().State!=JobState.Duplicate)>1);}
+            try{await new BatchRunner(engine).DownloadAsync(targets,authorFolder??folder.Text,proxy.Text,cookieFiles,modeName,q==null?0:q.Height,token,codec,bypassDomestic.Checked,
+                jobs.Count(j=>(j.Media!=null||j.DeferredParse) && j.Snapshot().State!=JobState.Duplicate)>1);}
             finally
             {
                 RefreshBatchView();batchPhase="";AppendBatchLogs(targets);ShowDownloadSummary();RefreshTaskDialog();
@@ -105,6 +169,11 @@ namespace LinkHarbor
             var views=jobs.Select(j=>j.Snapshot()).ToList();
             int done=views.Count(j=>j.State==JobState.Complete),failed=views.Count(j=>j.State==JobState.Failed),canceled=views.Count(j=>j.State==JobState.Canceled);
             completedFile=views.Where(j=>j.State==JobState.Complete).OrderByDescending(j=>j.CompletedUtc).Select(j=>j.File).FirstOrDefault()??"";
+            if(authorFolder!=null)
+            {
+                if(done>0)completedFile=authorFolder;
+                media=jobs.Where(j=>j.Media!=null).Select(j=>j.Media).FirstOrDefault();
+            }
             meter.Value=(int)Math.Floor(BatchRunner.TotalProgress(views));meter.Invalidate();percent.Text=meter.Value+"%";
             bool allComplete=views.All(j=>j.State==JobState.Complete||j.State==JobState.Duplicate);
             SetStatus(allComplete?"下载完成":done>0?"部分下载完成":"下载未完成",String.Format("已完成 {0} 项 · 失败 {1} 项{2}；左侧下载图标查看详情。",done,failed,canceled>0?" · 取消 "+canceled+" 项":""));
@@ -124,7 +193,7 @@ namespace LinkHarbor
             else if(batchPhase=="download")
             {
                 meter.Value=(int)Math.Floor(BatchRunner.TotalProgress(views));meter.Invalidate();percent.Text=meter.Value+"%";
-                int done=views.Count(j=>j.State==JobState.Complete),active=views.Count(j=>j.State==JobState.Downloading||j.State==JobState.Processing);
+                int done=views.Count(j=>j.State==JobState.Complete),active=views.Count(j=>j.State==JobState.Parsing||j.State==JobState.Downloading||j.State==JobState.Processing);
                 int failed=views.Count(j=>j.State==JobState.Failed),total=views.Count(j=>j.State!=JobState.Duplicate);
                 SetStatus("已完成 "+done+" / "+total,"运行 "+active+" 项 · 失败 "+failed+" 项 · "+SizeText(views.Sum(j=>j.Speed))+"/s\r\n总进度按任务平均估算，包含合并与保存。");
             }

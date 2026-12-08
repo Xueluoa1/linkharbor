@@ -228,6 +228,183 @@ namespace LinkHarbor
         public static double Number(Dictionary<string, object> d, string key) { double n; return Double.TryParse(Text(d, key), NumberStyles.Any, CultureInfo.InvariantCulture, out n) ? n : 0; }
     }
 
+    public sealed class AuthorWorkItem
+    {
+        public int Index;
+        public string Id, Title, Url, Kind, PreResolvedInfoJson;
+        public double Duration;
+        internal string Key { get { return String.IsNullOrEmpty(Id) ? Url : Id; } }
+        internal static bool HasTitle(string title,string id)
+        {
+            if(String.IsNullOrWhiteSpace(title))return false;
+            title=title.Trim();
+            return title!=id && title!="作品 "+id && title!="抖音作品 "+id && title!="小红书笔记 "+id &&
+                title!="TikTok video #"+id && title!="未命名媒体";
+        }
+        internal void FillMissingTitle(AuthorWorkItem other)
+        {
+            if (!HasTitle(Title,Id) && HasTitle(other.Title,Id))
+                Title=other.Title;
+        }
+    }
+
+    public sealed class AuthorCatalog
+    {
+        public string SourceUrl, ResolvedUrl, Platform, AuthorName, Notice;
+        public bool Truncated;
+        public readonly List<AuthorWorkItem> Items = new List<AuthorWorkItem>();
+        readonly Dictionary<string,AuthorWorkItem> byKey = new Dictionary<string,AuthorWorkItem>(StringComparer.Ordinal);
+        internal readonly List<string> Tabs = new List<string>();
+
+        internal void FillMissingTitles(AuthorCatalog page)
+        {
+            if(page==null || Platform!=page.Platform)return;
+            foreach(var item in page.Items)
+            {
+                AuthorWorkItem existing;
+                if(byKey.TryGetValue(item.Key,out existing))existing.FillMissingTitle(item);
+            }
+        }
+
+        internal void Add(AuthorWorkItem item, int limit)
+        {
+            if (!Arguments.IsVideoLink(item.Url)) return;
+            AuthorWorkItem existing;
+            if (byKey.TryGetValue(item.Key,out existing)) { existing.FillMissingTitle(item); return; }
+            if (Items.Count >= limit) { Truncated = true; return; }
+            if (!AuthorWorkItem.HasTitle(item.Title,item.Id)) item.Title = "作品 " + (String.IsNullOrEmpty(item.Id) ? (Items.Count+1).ToString() : item.Id);
+            if (item.Kind != "short" && item.Kind != "gallery") item.Kind = "video";
+            if (!(item.Duration > 0) || Double.IsInfinity(item.Duration)) item.Duration = 0;
+            item.Index = Items.Count + 1;
+            byKey.Add(item.Key,item);
+            Items.Add(item);
+        }
+
+        static string First(Dictionary<string,object> row, params string[] keys)
+        {
+            return keys.Select(k=>Json.Text(row,k)).FirstOrDefault(s=>!String.IsNullOrWhiteSpace(s)) ?? "";
+        }
+        static IEnumerable<Dictionary<string,object>> Rows(Dictionary<string,object> row, string key)
+        {
+            object value;
+            var items = row.TryGetValue(key,out value) ? value as IList : null;
+            return items == null ? Enumerable.Empty<Dictionary<string,object>>() : items.OfType<Dictionary<string,object>>();
+        }
+        internal static bool IsPlaylist(Dictionary<string,object> row)
+        {
+            return row.ContainsKey("entries") || Json.Text(row,"_type")=="playlist" || Json.Text(row,"_type")=="multi_video";
+        }
+        public static AuthorCatalog FromYtDlpJson(string json,string sourceUrl,int maxItems)
+        {
+            return FromPlaylist(Json.Parse(json),sourceUrl,maxItems);
+        }
+        internal static AuthorCatalog FromPlaylist(Dictionary<string,object> root,string sourceUrl,int limit)
+        {
+            var catalog=new AuthorCatalog{SourceUrl=sourceUrl,ResolvedUrl=sourceUrl,Platform=Arguments.AuthorPlatform(sourceUrl),
+                AuthorName=First(root,"uploader","channel","playlist_uploader","title")};
+            var landing=First(root,"webpage_url","original_url");
+            if(Arguments.IsAuthorUrl(landing))catalog.ResolvedUrl=landing;
+            catalog.Flatten(root,false,limit);
+            return catalog;
+        }
+        internal void MergeTabs(List<AuthorCatalog> pages, int limit)
+        {
+            // A large Videos tab must leave room for Shorts and finished streams.
+            int longest = 0;
+            foreach (var page in pages)
+            {
+                longest = Math.Max(longest, page.Items.Count);
+                Truncated |= page.Truncated;
+                foreach (string tab in page.Tabs)
+                    if (!Tabs.Contains(tab)) Tabs.Add(tab);
+            }
+            for (int i = 0; i < longest; i++)
+                foreach (var page in pages)
+                    if (i < page.Items.Count) Add(page.Items[i], limit);
+        }
+        void Flatten(Dictionary<string,object> row,bool shorts,int limit)
+        {
+            if (Json.Text(row,"live_status")=="is_live" || Json.Text(row,"live_status")=="is_upcoming" || Json.Text(row,"is_live")=="True") return;
+            string url=new[]{"webpage_url","url"}.Select(k=>Json.Text(row,k)).FirstOrDefault(Arguments.IsVideoLink);
+            if(IsPlaylist(row))
+            {
+                if(!row.ContainsKey("entries") && Arguments.IsAuthorUrl(url) && Platform=="YouTube" && Arguments.AuthorPlatform(url)==Platform &&
+                    Regex.IsMatch(new Uri(url).AbsolutePath,@"/(?:videos|shorts|streams)/?$") && !Tabs.Contains(url))Tabs.Add(url);
+                bool shortTab=shorts || Regex.IsMatch(Json.Text(row,"title"),@"(?:^|[\s·-])Shorts$",RegexOptions.IgnoreCase) ||
+                    Regex.IsMatch(url??ResolvedUrl,@"/shorts(?:[/?#]|$)",RegexOptions.IgnoreCase);
+                var children = Rows(row,"entries").ToList();
+                if (Platform=="YouTube" && children.Count>1 && children.All(IsPlaylist))
+                {
+                    var pages = new List<AuthorCatalog>();
+                    foreach (var child in children)
+                    {
+                        var tab = new AuthorCatalog { Platform=Platform, ResolvedUrl=ResolvedUrl };
+                        tab.Flatten(child,shortTab,limit);
+                        pages.Add(tab);
+                    }
+                    MergeTabs(pages,limit);
+                }
+                else foreach(var child in children)Flatten(child,shortTab,limit);
+                if(Json.Number(row,"playlist_count")>children.Count)Truncated=true;
+                return;
+            }
+            if(Arguments.IsAuthorUrl(url))
+            {
+                if(Platform=="YouTube" && Arguments.AuthorPlatform(url)==Platform && Regex.IsMatch(new Uri(url).AbsolutePath,@"/(?:videos|shorts|streams)/?$") && !Tabs.Contains(url))Tabs.Add(url);
+                return;
+            }
+            string id=Json.Text(row,"id");
+            if(String.IsNullOrEmpty(url))
+            {
+                if(!Regex.IsMatch(id,@"^[\w-]+$"))return;
+                if(new[]{"webpage_url","url"}.Select(k=>Json.Text(row,k)).Any(s=>s.Contains(":")||s.Any(Char.IsControl)))return;
+                string extractor=First(row,"ie_key","extractor","extractor_key").ToLowerInvariant();
+                if(Platform=="YouTube" || extractor=="youtube")url="https://www.youtube.com/watch?v="+id;
+                else if(Platform=="哔哩哔哩" || extractor.StartsWith("bilibili"))url="https://www.bilibili.com/video/"+id;
+                else if(Platform=="TikTok" || extractor=="tiktok")
+                {
+                    string handle=First(row,"uploader_id","uploader").TrimStart('@');
+                    if(handle.Length==0)handle=new Uri(ResolvedUrl).AbsolutePath.Trim('/').TrimStart('@');
+                    if(!Regex.IsMatch(handle,@"^[\w.-]+$"))return;
+                    url="https://www.tiktok.com/@"+handle+"/video/"+id;
+                }
+                else return;
+            }
+            Add(new AuthorWorkItem{Id=id,Title=PlaylistTitle(row,id),Url=url,Duration=Json.Number(row,"duration"),
+                Kind=shorts || new Uri(url).AbsolutePath.Contains("/shorts/")?"short":"video"},limit);
+        }
+        string PlaylistTitle(Dictionary<string,object> row,string id)
+        {
+            foreach(string key in new[]{"title","alt_title","description"})
+            {
+                object value;
+                if(!row.TryGetValue(key,out value))continue;
+                string text=value as string;
+                if(!AuthorWorkItem.HasTitle(text,id))continue;
+                if(key=="title" && Platform=="Instagram" && Regex.IsMatch(text,@"^(?:Video|Post) by @?[\w.]+$",RegexOptions.IgnoreCase))continue;
+                text=Regex.Replace(text,@"\s+"," ").Trim();
+                if(key=="description" && text.Length>500)
+                    return text.Substring(0,Char.IsHighSurrogate(text[499])?499:500)+"…";
+                return text;
+            }
+            return "";
+        }
+        internal static AuthorCatalog FromBrowserJson(string json,string source,int limit)
+        {
+            var data=Json.Parse(json);
+            string resolved=Json.Text(data,"resolvedUrl");
+            if(!Arguments.IsVideoLink(resolved) || Arguments.AuthorPlatform(resolved)!=Arguments.AuthorPlatform(source))
+                throw new InvalidDataException("作者主页返回了无效地址。");
+            if(Json.Text(data,"redirectType")=="single")return null;
+            var catalog=new AuthorCatalog{SourceUrl=source,ResolvedUrl=resolved,Platform=Arguments.AuthorPlatform(resolved),
+                AuthorName=Json.Text(data,"authorName"),Notice=Json.Text(data,"notice"),Truncated=Json.Text(data,"truncated")=="True"};
+            foreach(var row in Rows(data,"items"))catalog.Add(new AuthorWorkItem{Id=Json.Text(row,"id"),Title=Json.Text(row,"title"),
+                Url=Json.Text(row,"url"),Duration=Json.Number(row,"duration"),Kind=Json.Text(row,"kind"),
+                PreResolvedInfoJson=Json.Text(row,"preResolvedInfoJson")},limit);
+            return catalog;
+        }
+    }
+
     public sealed class Quality
     {
         public string Label;
@@ -253,7 +430,8 @@ namespace LinkHarbor
         {
             Uri uri;
             return Uri.TryCreate(value,UriKind.Absolute,out uri) && (uri.Scheme=="https" || uri.Scheme=="http") &&
-                !String.IsNullOrWhiteSpace(uri.Host) && !value.Any(Char.IsControl);
+                !String.IsNullOrWhiteSpace(uri.Host) && uri.UserInfo.Length==0 && !value.Any(Char.IsControl) &&
+                !value.Contains("\\") && !Regex.IsMatch(value,@"^https?://[^/?#]*@",RegexOptions.IgnoreCase);
         }
         public static string ValidateUrl(string value)
         {
@@ -275,7 +453,11 @@ namespace LinkHarbor
             {
                 string entry = part.Trim();
                 if (entry.Length == 0) continue;
-                if (shareText)
+                if (!entry.Any(Char.IsWhiteSpace) && IsAuthorUrl(entry))
+                {
+                    if(seen.Add(entry))links.Add(entry);
+                }
+                else if (shareText)
                 {
                     entry = DouyinShortCode.Replace(entry, m => m.Value.Replace(@"\_", "_").Replace(@"\-", "-"));
                     foreach (Match match in SharedLink.Matches(entry))
@@ -295,7 +477,7 @@ namespace LinkHarbor
             if (links.Count == 0) throw new ArgumentException("没有识别到视频链接。请粘贴完整的分享文案或 http(s) 视频链接。");
             return links;
         }
-        static readonly Regex ShareSiteLink = new Regex(@"https?\\?://(?:[\w-]+\.)*(?:douyin\.com|iesdouyin\.com|xiaohongshu\.com|xhslink\.com|bilibili\.com|b23\.tv|kuaishou\.com|chenzhongtech\.com|weibo\.(?:com|cn)|t\.cn|tiktok\.com|x\.com|twitter\.com|instagram\.com)/",
+        static readonly Regex ShareSiteLink = new Regex(@"https?\\?://(?:[\w-]+\.)*(?:youtube\.com|douyin\.com|iesdouyin\.com|xiaohongshu\.com|xhslink\.com|bilibili\.com|b23\.tv|kuaishou\.com|chenzhongtech\.com|weibo\.(?:com|cn)|t\.cn|tiktok\.com|x\.com|twitter\.com|instagram\.com)/",
             RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
         // Undo Markdown escapes only inside a Douyin short code, before locating the end of the link.
         static readonly Regex DouyinShortCode = new Regex(@"https?\\?://v\.douyin\.com/(?:[a-z0-9_-]|\\[_-])+",
@@ -308,6 +490,66 @@ namespace LinkHarbor
         {
             return domains.Any(domain => host.Equals(domain, StringComparison.OrdinalIgnoreCase) ||
                 host.EndsWith("." + domain, StringComparison.OrdinalIgnoreCase));
+        }
+        internal static string AuthorPlatform(string url)
+        {
+            if(!IsVideoLink(url))return "";
+            string host=new Uri(url).Host;
+            if(HostMatches(host,"youtube.com"))return "YouTube";
+            if(HostMatches(host,"bilibili.com","b23.tv"))return "哔哩哔哩";
+            if(HostMatches(host,"douyin.com","iesdouyin.com"))return "抖音";
+            if(HostMatches(host,"xiaohongshu.com","xhslink.com"))return "小红书";
+            if(HostMatches(host,"kuaishou.com","chenzhongtech.com"))return "快手";
+            if(HostMatches(host,"weibo.com","weibo.cn","t.cn"))return "微博";
+            if(HostMatches(host,"tiktok.com"))return "TikTok";
+            if(HostMatches(host,"x.com","twitter.com"))return "X";
+            if(HostMatches(host,"instagram.com"))return "Instagram";
+            return "";
+        }
+        public static bool IsAuthorUrl(string url)
+        {
+            if(!IsVideoLink(url) || IsShortShareUrl(url))return false;
+            var uri=new Uri(url);
+            string path=uri.AbsolutePath.TrimEnd('/');
+            if(Regex.IsMatch(uri.Query,@"[?&](?:modal_id|bvid)=",RegexOptions.IgnoreCase) ||
+                (path.EndsWith("/watch",StringComparison.OrdinalIgnoreCase) && Regex.IsMatch(uri.Query,@"[?&]v=",RegexOptions.IgnoreCase)) ||
+                Regex.IsMatch(path, @"/(?:video|note|slides|explore|discovery/item|short-video|(?:fw/)?photo|status|detail|tv/show|p|reel|opus)/|/read/cv",RegexOptions.IgnoreCase))return false;
+            switch(AuthorPlatform(url))
+            {
+                case "YouTube":return Regex.IsMatch(path,@"^/(?:@[^/]+|(?:channel|c|user)/[^/]+)(?:/(?:videos|shorts|streams|featured))?$");
+                case "哔哩哔哩":return (uri.Host=="space.bilibili.com" && Regex.IsMatch(path,@"^/\d+(?:/(?:upload/video|video|lists)(?:/[\w-]+)?)?$")) ||
+                    (uri.Host=="www.bilibili.com" && path.StartsWith("/medialist/",StringComparison.Ordinal));
+                case "抖音":return Regex.IsMatch(path,@"^/(?:share/)?user/[^/]+$");
+                case "小红书":return Regex.IsMatch(path,@"^/user/profile/[^/]+$");
+                case "快手":return HostMatches(uri.Host,"kuaishou.com") && Regex.IsMatch(path,@"^/profile/[^/]+$");
+                case "微博":
+                    if(uri.Host=="m.weibo.cn")return Regex.IsMatch(path,@"^/(?:u|profile)/\d+$");
+                    if(!HostMatches(uri.Host,"weibo.com"))return false;
+                    return Regex.IsMatch(path,@"^/(?:u/\d+|n/[^/]+)$") ||
+                        (Regex.IsMatch(path,@"^/[\w%.-]+$") && !Regex.IsMatch(path,@"^/(?:u|n|tv|p|ajax|detail|status|login|signup|newlogin|home|search|hot|hotsearch|discover|profile|settings|message|messages|mygroups|fav|friends|about|video|v|ttarticle|weibo|comment|service)$",RegexOptions.IgnoreCase));
+                case "TikTok":return Regex.IsMatch(path,@"^/@[\w.-]+$");
+                case "X":return Regex.IsMatch(path,@"^/[a-zA-Z0-9_]{1,15}$") && !Regex.IsMatch(path,@"^/(?:i|home|explore|search|settings|login|logout|signup|account|messages|notifications|compose|intent|share|tos|privacy|about|help|jobs|download|hashtag|lists|bookmarks|communities|premium|grok)$",RegexOptions.IgnoreCase);
+                case "Instagram":return Regex.IsMatch(path,@"^/[\w.]+$") && !Regex.IsMatch(path,@"^/(?:p|reel|reels|stories|explore|accounts|direct|about|developer|developers|directory|legal|privacy|api|web|challenge|emails|terms|press|static)$",RegexOptions.IgnoreCase);
+                default:return false;
+            }
+        }
+        public static bool IsShortShareUrl(string url)
+        {
+            if(!IsVideoLink(url))return false;
+            var uri=new Uri(url);
+            return uri.AbsolutePath.Trim('/').Length>0 && (HostMatches(uri.Host,"xhslink.com") ||
+                new[]{"v.douyin.com","b23.tv","v.kuaishou.com","t.cn","vt.tiktok.com","vm.tiktok.com"}.Contains(uri.Host));
+        }
+        public static List<string> ParseAuthorPlaylist(string tools,string url,string proxy,string cookies,int maxItems)
+        {
+            var args=Common(tools,proxy,cookies);
+            args.Remove("--no-playlist");
+            url=ValidateUrl(url);
+            if (HostMatches(new Uri(url).Host, "bilibili.com"))
+                args.AddRange(new[] { "--plugin-dirs", Path.Combine(tools,"catalog-plugins") });
+            args.AddRange(new[]{"--flat-playlist","--dump-single-json","--skip-download","--playlist-end",
+                maxItems.ToString(CultureInfo.InvariantCulture),"--",url});
+            return args;
         }
         public static bool IsDomestic(string url)
         {
@@ -395,7 +637,7 @@ namespace LinkHarbor
         public Engine(string toolsPath) { ToolsPath = toolsPath; }
         public void Check()
         {
-            foreach (string file in new[] { "yt-dlp.exe", "node.exe", "ffmpeg.exe", "ffprobe.exe", "douyin.cjs", "xiaohongshu.cjs", "browser-media.cjs", "media-assets.cjs", "kuaishou.cjs", "weibo.cjs", "gallery-sites.cjs", "asset-transfer.cjs" })
+            foreach (string file in new[] { "yt-dlp.exe", "node.exe", "ffmpeg.exe", "ffprobe.exe", "douyin.cjs", "xiaohongshu.cjs", "browser-media.cjs", "media-assets.cjs", "kuaishou.cjs", "weibo.cjs", "gallery-sites.cjs", "asset-transfer.cjs", "author-works.cjs", "catalog-plugins/linkharbor/yt_dlp_plugins/extractor/bilibili_titles.py" })
                 if (!File.Exists(Path.Combine(ToolsPath, file))) throw new FileNotFoundException("缺少组件 tools\\" + file + "。请保留整个工具文件夹，不要单独移动启动程序。");
         }
         public Task<RunResult> Run(List<string> args, CancellationToken token, Action<string> onLine, bool capture)

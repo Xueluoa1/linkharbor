@@ -32,13 +32,35 @@ namespace LinkHarbor
         bool converting;
         public MediaInfo Media {get;private set;}
         public BatchJob(int number,string url){view=new JobView{Number=number,Url=url,Title=url,Message="等待解析",Log="",File="",State=JobState.Waiting};}
+        public bool DeferredParse {get;private set;}
+        public string ExpectedKind {get;private set;}
+        public static BatchJob FromAuthorWork(int number,AuthorWorkItem item)
+        {
+            var job=new BatchJob(number,Arguments.ValidateUrl(item.Url));
+            job.ExpectedKind=item.Kind;
+            job.DeferredParse=true;
+            job.view.Title=item.Title;
+            job.view.Message="等待获取媒体流";
+            if(!String.IsNullOrWhiteSpace(item.PreResolvedInfoJson))
+                job.Parsed(MediaInfo.FromJson(item.PreResolvedInfoJson,item.Url,true));
+            return job;
+        }
         public JobView Snapshot()
         {
             lock(sync)return new JobView{Number=view.Number,Url=view.Url,Title=view.Title,Message=view.Message,File=view.File,Log=view.Log,State=view.State,Progress=view.Progress,Speed=view.Speed,Bytes=view.Bytes,Total=view.Total,Eta=view.Eta,CompletedUtc=view.CompletedUtc};
         }
         public void SetState(JobState state,string message)
         {lock(sync){view.State=state;view.Message=message;if(state!=JobState.Downloading){view.Speed=0;view.Eta=0;}}}
-        public void Parsed(MediaInfo media){lock(sync){Media=media;view.Title=media.Title;view.State=JobState.Ready;view.Message="解析完成，等待下载";}}
+        public void Parsed(MediaInfo media)
+        {
+            lock(sync)
+            {
+                Media=media;
+                if(!DeferredParse || AuthorWorkItem.HasTitle(media.Title,media.Id) || !AuthorWorkItem.HasTitle(view.Title,media.Id))
+                    view.Title=media.Title;
+                view.State=JobState.Ready;view.Message="解析完成，等待下载";
+            }
+        }
         public void ResetDownload(bool convert=false)
         {lock(sync){converting=convert;streams.Clear();streamCount=1;view.Progress=0;view.Speed=0;view.Bytes=0;view.Total=0;view.Eta=0;view.File="";view.State=JobState.Queued;view.Message="等待下载名额";}}
         public void ConversionProgress(double fraction,string codec)
@@ -214,6 +236,11 @@ namespace LinkHarbor
         }
     }
 
+    sealed class AuthorVerificationRequiredException : InvalidOperationException
+    {
+        public AuthorVerificationRequiredException(string message) : base(message) {}
+    }
+
     public sealed class BatchRunner
     {
         public const int ParallelLimit=3;
@@ -248,52 +275,54 @@ namespace LinkHarbor
         internal async Task ParseAsync(IList<BatchJob> jobs,string proxy,string[] cookieFiles,CancellationToken token,bool bypassDomestic=true)
         {
             var sources=await Task.Run(()=>SiteCookieFile.Load(cookieFiles),token).ConfigureAwait(false);
-            await RunLimited(jobs,async job=>
-            {
-                job.SetState(JobState.Parsing,"正在获取视频信息");
-                string link=Arguments.ValidateUrl(job.Snapshot().Url);
-                link=Regex.Replace(link,@"^(https?://)m\.bilibili\.com(?=/video/)","$1www.bilibili.com",RegexOptions.IgnoreCase);
-                string effective=Arguments.EffectiveProxy(link,proxy,bypassDomestic);
-                var uri=new Uri(link);
-                string adapter=PageAdapter(uri);
-                using(var copy=new CookieCopy(link,sources))
-                {
-                    if(adapter!=null)
-                    {
-                        job.SetState(JobState.Parsing,"正在通过网页解析作品");
-                        try
-                        {
-                            job.Parsed(await ResolvePlatform(adapter,link,effective,copy.Path,token));
-                            return;
-                        }
-                        catch(InvalidOperationException ex)
-                        {
-                            if(adapter!="xiaohongshu.cjs")throw;
-                            job.AppendLog("小红书网页解析："+ex.Message+"；正在尝试 yt-dlp。");
-                        }
-                    }
-                    var args=Arguments.Parse(engine.ToolsPath,link,effective,"");
-                    SetConnection(args,link,bypassDomestic,copy.Path);
-                    var result=await engine.Run(args,token,null,true);
-                    if(result.Code!=0)
-                    {
-                        if(!GalleryFallback(uri,result.Error))throw new InvalidOperationException(result.Error);
-                        job.Parsed(await ResolvePlatform("gallery-sites.cjs",link,effective,copy.Path,token));
-                        return;
-                    }
-                    if(result.Error.Length>0)job.AppendLog(result.Error);
-                    var native=MediaInfo.FromJson(result.Output,link);
-                    if(!native.HasVideo && GalleryFallback(uri,"no video formats"))
-                    {
-                        try{job.Parsed(await ResolvePlatform("gallery-sites.cjs",link,effective,copy.Path,token));return;}
-                        catch(InvalidOperationException){if(!native.HasAudio)throw;}
-                    }
-                    job.Parsed(native);
-                }
-            },token);
+            await RunLimited(jobs,job=>ParseSingleJobAsync(job,sources,proxy,bypassDomestic,token),token);
             var identities=new HashSet<string>(StringComparer.Ordinal);
             foreach(var job in jobs.Where(j=>j.Media!=null))
                 if(!identities.Add(job.Media.Identity))job.SetState(JobState.Duplicate,"与本批次另一条链接指向同一视频，已跳过");
+        }
+
+        async Task ParseSingleJobAsync(BatchJob job,List<SiteCookieFile> sources,string proxy,bool bypassDomestic,CancellationToken token)
+        {
+            job.SetState(JobState.Parsing,job.DeferredParse?"正在获取媒体流":"正在获取视频信息");
+            string link=Arguments.ValidateUrl(job.Snapshot().Url);
+            link=Regex.Replace(link,@"^(https?://)m\.bilibili\.com(?=/video/)","$1www.bilibili.com",RegexOptions.IgnoreCase);
+            string effective=Arguments.EffectiveProxy(link,proxy,bypassDomestic);
+            var uri=new Uri(link);
+            string adapter=PageAdapter(uri);
+            using(var copy=new CookieCopy(link,sources))
+            {
+                if(adapter!=null)
+                {
+                    job.SetState(JobState.Parsing,"正在通过网页解析作品");
+                    try
+                    {
+                        job.Parsed(await ResolvePlatform(adapter,link,effective,copy.Path,token));
+                        return;
+                    }
+                    catch(InvalidOperationException ex)
+                    {
+                        if(adapter!="xiaohongshu.cjs")throw;
+                        job.AppendLog("小红书网页解析："+ex.Message+"；正在尝试 yt-dlp。");
+                    }
+                }
+                var args=Arguments.Parse(engine.ToolsPath,link,effective,"");
+                SetConnection(args,link,bypassDomestic,copy.Path);
+                var result=await engine.Run(args,token,null,true);
+                if(result.Code!=0)
+                {
+                    if(!GalleryFallback(uri,result.Error))throw new InvalidOperationException(result.Error);
+                    job.Parsed(await ResolvePlatform("gallery-sites.cjs",link,effective,copy.Path,token));
+                    return;
+                }
+                if(result.Error.Length>0)job.AppendLog(result.Error);
+                var native=MediaInfo.FromJson(result.Output,link);
+                if(!native.HasVideo && GalleryFallback(uri,"no video formats"))
+                {
+                    try{job.Parsed(await ResolvePlatform("gallery-sites.cjs",link,effective,copy.Path,token));return;}
+                    catch(InvalidOperationException){if(!native.HasAudio)throw;}
+                }
+                job.Parsed(native);
+            }
         }
 
         internal async Task<List<BatchJob>> PrepareRetryAsync(IList<BatchJob> batch,IEnumerable<BatchJob> requested,
@@ -325,6 +354,65 @@ namespace LinkHarbor
 
         async Task<MediaInfo> ResolvePlatform(string script,string url,string proxy,string cookiePath,CancellationToken token)
         {
+            return MediaInfo.FromJson(await RunPage(script,url,proxy,cookiePath,token,0).ConfigureAwait(false),url,true);
+        }
+        public async Task<AuthorCatalog> ParseAuthorAsync(string link,string proxy,string[] cookieFiles,bool bypassDomestic,int maxItems,CancellationToken token,bool manualVerification=false)
+        {
+            string url=Arguments.ValidateUrl(link);
+            if(!Arguments.IsAuthorUrl(url) && !Arguments.IsShortShareUrl(url))return null;
+            int limit=Math.Max(30,Math.Min(600,maxItems));
+            var sources=await Task.Run(()=>SiteCookieFile.Load(cookieFiles),token).ConfigureAwait(false);
+            string effective=Arguments.EffectiveProxy(url,proxy,bypassDomestic);
+            string platform=Arguments.AuthorPlatform(url);
+            bool bili=platform=="哔哩哔哩";
+            bool allowPageFallback=bili || platform=="X" || platform=="Instagram" || platform=="TikTok";
+            using(var copy=new CookieCopy(url,sources))
+            {
+                if(Arguments.IsDomestic(url) && (!bili || Arguments.IsShortShareUrl(url)))
+                    return AuthorCatalog.FromBrowserJson(await RunPage("author-works.cjs",url,effective,copy.Path,token,limit,manualVerification).ConfigureAwait(false),url,limit);
+                try
+                {
+                    var catalog=await ReadPlaylist(url,effective,copy.Path,bypassDomestic,limit,token).ConfigureAwait(false);
+                    if(catalog!=null)
+                    {
+                        var pages=new List<AuthorCatalog>();
+                        foreach(var tab in catalog.Tabs)
+                        {
+                            var page=await ReadPlaylist(tab,effective,copy.Path,bypassDomestic,limit,token).ConfigureAwait(false);
+                            if(page!=null)pages.Add(page);
+                        }
+                        catalog.MergeTabs(pages,limit);
+                        if(!bili && allowPageFallback && catalog.Items.Any(item=>!AuthorWorkItem.HasTitle(item.Title,item.Id)))
+                        {
+                            // Keep the original page order and usable items if the optional caption lookup is unavailable.
+                            try
+                            {
+                                var json=await RunPage("author-works.cjs",url,effective,copy.Path,token,limit).ConfigureAwait(false);
+                                catalog.FillMissingTitles(AuthorCatalog.FromBrowserJson(json,url,limit));
+                            }
+                            catch(InvalidOperationException){token.ThrowIfCancellationRequested();}
+                            catch(IOException){token.ThrowIfCancellationRequested();}
+                        }
+                    }
+                    if(!allowPageFallback || (catalog!=null && catalog.Items.Count>0) ||
+                        (catalog==null && Arguments.IsShortShareUrl(url)))return catalog;
+                }
+                catch(InvalidOperationException){if(!allowPageFallback)throw;}
+                return AuthorCatalog.FromBrowserJson(await RunPage("author-works.cjs",url,effective,copy.Path,token,limit).ConfigureAwait(false),url,limit);
+            }
+        }
+        async Task<AuthorCatalog> ReadPlaylist(string url,string proxy,string cookie,bool bypass,int limit,CancellationToken token)
+        {
+            var args=Arguments.ParseAuthorPlaylist(engine.ToolsPath,url,proxy,"",limit+1);
+            SetConnection(args,url,bypass,cookie);
+            var result=await engine.Run(args,token,null,true).ConfigureAwait(false);
+            if(result.Code!=0)throw new InvalidOperationException(result.Error);
+            var root=Json.Parse(result.Output);
+            return AuthorCatalog.IsPlaylist(root)?AuthorCatalog.FromPlaylist(root,url,limit):null;
+        }
+
+        async Task<string> RunPage(string script,string url,string proxy,string cookiePath,CancellationToken token,int limit,bool manualVerification=false)
+        {
             string effective=proxy.Trim();
             if(effective.Length>0)
             {
@@ -341,11 +429,15 @@ namespace LinkHarbor
                     if(!String.IsNullOrEmpty(cookiePath))
                         importRoot=Path.Combine(Path.GetTempPath(),"linkharbor-import-"+Guid.NewGuid().ToString("N"));
                     string profile=AppPaths.BrowserProfilePath;
-                    if(Arguments.HostMatches(new Uri(url).Host,"bilibili.com"))profile=Path.Combine(profile,"bilibili");
+                    if(Arguments.HostMatches(new Uri(url).Host,"bilibili.com","b23.tv"))profile=Path.Combine(profile,"bilibili");
                     var args=new List<string>{Path.Combine(engine.ToolsPath,script),url,importRoot??profile,effective,cookiePath};
+                    if(limit>0)args.Add(limit.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                    if(manualVerification)args.Add("--interactive");
                     var result=await engine.RunTool("node.exe",args,token,null,true).ConfigureAwait(false);
+                    if(result.Code==3 && !manualVerification && script=="author-works.cjs" && Arguments.AuthorPlatform(url)=="抖音")
+                        throw new AuthorVerificationRequiredException(result.Error.Trim());
                     if(result.Code!=0)throw new InvalidOperationException(result.Error.Trim());
-                    return MediaInfo.FromJson(result.Output,url,true);
+                    return result.Output;
                 }
             }
             finally
@@ -373,11 +465,23 @@ namespace LinkHarbor
             bool convert = video && (codec == "h264" || codec == "h265" || codec == "av1");
             bool direct = video && (codec == "mp4-copy" || codec == "av1-copy");
             if (video && !convert && !direct && codec != "original") throw new ArgumentException("不支持的视频编码");
-            Directory.CreateDirectory(folder);
-            var selected=jobs.Where(j=>j.Media!=null&&j.Snapshot().State!=JobState.Duplicate).ToList();
+            if(jobs.Any(j=>j.DeferredParse))CheckedAuthorDirectory(folder);
+            else Directory.CreateDirectory(folder);
+            var selected=jobs.Where(j=>(j.Media!=null || j.DeferredParse) && j.Snapshot().State!=JobState.Duplicate).ToList();
+            var identities=new HashSet<string>(StringComparer.Ordinal);
+            foreach(var job in selected.Where(j=>j.Media!=null))
+                if(!identities.Add(job.Media.Identity))job.SetState(JobState.Duplicate,"本批次已有相同作品");
+            selected.RemoveAll(j=>j.Snapshot().State==JobState.Duplicate);
             foreach(var job in selected)job.ResetDownload(convert);
             await RunLimited(selected,async job=>
             {
+                if(job.Media==null)
+                {
+                    await ParseSingleJobAsync(job,sources,proxy,bypassDomestic,token).ConfigureAwait(false);
+                    lock(identities)
+                        if(!identities.Add(job.Media.Identity)){job.SetState(JobState.Duplicate,"本批次已有相同作品");return;}
+                }
+                token.ThrowIfCancellationRequested();
                 if(video?!(job.Media.HasVideo||job.Media.HasImages):!job.Media.HasAudio)throw new InvalidOperationException("此作品没有所选的媒体类型，请更改下载内容后重试。");
                 job.SetState(JobState.Downloading,"正在连接下载源");
                 using(var copy=new CookieCopy(job.Media.Url,sources,job.Media.BrowserCookieJar))
@@ -439,12 +543,38 @@ namespace LinkHarbor
                 }
             },token);
         }
+        internal static string AuthorFolder(string baseFolder,string author)
+        {
+            if(String.IsNullOrWhiteSpace(baseFolder) || !Path.IsPathRooted(baseFolder))throw new IOException("请选择完整的保存目录。");
+            string root=Path.GetFullPath(baseFolder);
+            int budget=Math.Min(64,249-root.Length-1-140);
+            if(budget<1)throw new IOException("保存路径过长，请选用较短的保存目录。");
+            string name=SafeComponent(String.IsNullOrWhiteSpace(author)?"作者":author,budget);
+            if(name.Length==0)name="_";
+            if(Regex.IsMatch(name,@"^(?:CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(?:COM|LPT)[1-9¹²³]) *(?:\.|$)",RegexOptions.IgnoreCase))
+                name="_"+name.Substring(0,Math.Min(name.Length,budget-1)).TrimEnd(' ','.');
+            return CheckedAuthorDirectory(Path.Combine(root,name));
+        }
+        internal static string CheckedAuthorDirectory(string path)
+        {
+            if(String.IsNullOrWhiteSpace(path) || !Path.IsPathRooted(path))throw new IOException("请选择完整的保存目录。");
+            string target=Path.GetFullPath(path);
+            if(target.Length>109)throw new IOException("保存路径过长，请选择较短的目录以容纳作品和临时文件。");
+            for(var dir=new DirectoryInfo(target);dir!=null;dir=dir.Parent)
+                if(dir.Attributes!=(FileAttributes)(-1) && (dir.Attributes&FileAttributes.ReparsePoint)!=0)
+                    throw new IOException("作者保存路径包含重解析点，请更换目录。");
+            Directory.CreateDirectory(target);
+            if(Directory.EnumerateFileSystemEntries(target).Any(p=>(File.GetAttributes(p)&FileAttributes.ReparsePoint)!=0))
+                throw new IOException("作者目录含有重解析点，请更换目录。");
+            return target;
+        }
+
         static string SafeComponent(string value,int limit)
         {
             string name=new string(value.Select(c=>Char.IsControl(c)||Path.GetInvalidFileNameChars().Contains(c)?'_':c).ToArray());
             if(name.Length>limit)name=name.Substring(0,limit);
             if(name.Length>0 && Char.IsHighSurrogate(name[name.Length-1]))name=name.Substring(0,name.Length-1);
-            return name.Trim().TrimEnd('.');
+            return name.Trim().TrimEnd(' ','.');
         }
         async Task DownloadGallery(BatchJob job,string folder,string prefix,string proxy,string cookieFile,CancellationToken token)
         {

@@ -22,7 +22,8 @@ $output = Join-Path $root "dist/LinkHarbor-v$version-Setup.exe"
 New-Item -ItemType Directory -Force -Path (Split-Path $output) | Out-Null
 $backend = Join-Path $work 'LinkHarbor-Backend.exe'
 $sources = @('packaging/Setup.cs','src/Theme.cs','src/AssemblyInfo.cs') | ForEach-Object { Join-Path $root $_ }
-& $compiler /nologo /target:winexe /platform:x64 /optimize+ /codepage:65001 /r:System.Windows.Forms.dll /r:System.Drawing.dll "/resource:$backend,backend" "/win32icon:$(Join-Path $root 'src/app.ico')" "/out:$output" $sources
+$background = Join-Path $root 'src/workspace-background.png'
+& $compiler /nologo /target:winexe /platform:x64 /optimize+ /codepage:65001 /r:System.Windows.Forms.dll /r:System.Drawing.dll "/resource:$backend,backend" "/resource:$background,LinkHarbor.WorkspaceBackground" "/win32icon:$(Join-Path $root 'src/app.ico')" "/out:$output" $sources
 if ($LASTEXITCODE -ne 0) { throw 'Setup UI compilation failed.' }
 $hash = (Get-FileHash -LiteralPath $output -Algorithm SHA256).Hash.ToLowerInvariant()
 [IO.File]::WriteAllText(($output + '.sha256.txt'), "$hash  $([IO.Path]::GetFileName($output))`n", [Text.UTF8Encoding]::new($false))

@@ -10,7 +10,7 @@ namespace LinkHarbor
 {
     sealed partial class MainForm
     {
-        const string LinkHint="支持作品链接与分享文案，多条用换行或分号分隔";
+        const string LinkHint="支持作品链接、作者主页与分享文案，多条用换行或分号分隔";
         static int CountLinks(string text)
         {
             try{return Arguments.SplitLinks(text).Count(Arguments.IsVideoLink);}
@@ -144,6 +144,7 @@ namespace LinkHarbor
         {
             try
             {
+                if(authorFolder!=null && Directory.Exists(authorFolder)){OpenMedia(authorFolder);return;}
                 var directory=Directory.CreateDirectory(folder.Text);
                 if(OutputExists(completedFile) && String.Equals(Path.GetDirectoryName(Path.GetFullPath(completedFile)).TrimEnd(Path.DirectorySeparatorChar),
                     directory.FullName.TrimEnd(Path.DirectorySeparatorChar),StringComparison.OrdinalIgnoreCase))

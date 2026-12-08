@@ -27,6 +27,7 @@ class Tests
             Check(new Settings().Folder == Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyVideos),"拾链"), "installed downloads in user videos directory");
         } finally { File.Delete(marker); }
         CheckCookieSettings();
+        TestAuthorCatalog();
         foreach(string host in new[]{"v.kuaishou.com","chenzhongtech.com","m.weibo.cn","t.cn","vt.tiktok.com","vm.tiktok.com","x.com","twitter.com","instagram.com"})
         {
             string link="https://"+host+"/post/x";
@@ -137,6 +138,62 @@ class Tests
         { string result = p.StandardOutput.ReadToEnd(); p.WaitForExit(); if (p.ExitCode != 0) throw new Exception("ffprobe failed"); return result; }
     }
 
+    static void TestAuthorCatalog()
+    {
+        foreach(string path in new[]{"www.youtube.com/@abc","youtube.com/c/name/videos","youtube.com/channel/UC123/shorts",
+            "space.bilibili.com/123","space.bilibili.com/123/upload/video","www.bilibili.com/medialist/play/123",
+            "www.douyin.com/user/sec_uid","m.douyin.com/share/user/id","xiaohongshu.com/user/profile/123?xsec_token=a%2Bb",
+            "live.kuaishou.com/profile/123","weibo.com/u/123","weibo.com/n/name","m.weibo.cn/profile/123",
+            "tiktok.com/@user","x.com/author","twitter.com/author","instagram.com/author/"})
+            Check(Arguments.IsAuthorUrl("https://"+path),"author route "+path);
+        foreach(string path in new[]{"www.douyin.com/user/self?modal_id=123","www.tiktok.com/@a/video/42","youtube.com/watch?v=abc",
+            "x.com/u/status/1","x.com/settings","instagram.com/stories/","weibo.com/home","weibo.com/watch?v=42","evil.test/@abc","user@youtube.com/@abc"})
+            Check(!Arguments.IsAuthorUrl("https://"+path),"single or reserved route "+path);
+        Check(new[]{"v.douyin.com","xhslink.com","b23.tv","t.cn","v.kuaishou.com","vt.tiktok.com","vm.tiktok.com"}
+            .All(host=>Arguments.IsShortShareUrl("https://"+host+"/code")) && !Arguments.IsShortShareUrl("https://b23.tv.example/a"),"short host boundaries");
+        string source="https://www.youtube.com/@abc";
+        var flags=Arguments.ParseAuthorPlaylist("tools",source,"","",120);
+        Check(!flags.Contains("--no-playlist") && flags.Contains("--flat-playlist") && flags[flags.IndexOf("--playlist-end")+1]=="120" && flags.Last()==source,"author playlist argv");
+        var spaceArgs=Arguments.ParseAuthorPlaylist("tools","https://space.bilibili.com/123","","",120);
+        int plugins=spaceArgs.IndexOf("--plugin-dirs");
+        Check(plugins>spaceArgs.IndexOf("--no-plugin-dirs") && spaceArgs[plugins+1]==Path.Combine("tools","catalog-plugins") &&
+            !flags.Contains("--plugin-dirs"),"only Bilibili catalogs load the bundled title extension");
+        var duplicates=new AuthorCatalog();
+        string workUrl="https://www.bilibili.com/video/BV1abc";
+        foreach(var title in new[]{"","真实标题","作品 BV1abc"})
+            duplicates.Add(new AuthorWorkItem {Id="BV1abc",Url=workUrl,Title=title},1);
+        Check(duplicates.Items.Single().Title=="真实标题" && !duplicates.Truncated,"a later card fills a missing title without changing order or count");
+        foreach(string platformUrl in new[]{"https://youtube.com/@author","https://www.tiktok.com/@author","https://x.com/author","https://instagram.com/author/"})
+        {
+            var metadata=Json.Serializer().Serialize(new{entries=new object[]{
+                new{id="abc",url="https://example.com/work",title="abc",description="作者正文\n第二行"},
+                new{id="xyz",url="https://example.com/another",title="原始标题",description="说明"},
+                new{id="missing",url="https://example.com/no-title"}}});
+            var page=AuthorCatalog.FromYtDlpJson(metadata,platformUrl,3);
+            var extra=new AuthorCatalog {Platform=page.Platform};
+            extra.Add(new AuthorWorkItem{Id="missing",Title="网页补充标题",Url="https://example.com/no-title"},3);
+            extra.Add(new AuthorWorkItem{Id="xyz",Title="其他文字",Url="https://example.com/another"},3);
+            extra.Add(new AuthorWorkItem{Id="unrelated",Title="其他作品",Url="https://example.com/outside"},3);
+            page.FillMissingTitles(extra);
+            Check(page.Items.Select(i=>i.Title).SequenceEqual(new[]{"作者正文 第二行","原始标题","网页补充标题"}),
+                "native author titles, descriptions and matched page enrichment: "+page.Platform);
+        }
+        var json=Json.Serializer().Serialize(new{channel="作者",entries=new object[]{
+            new{_type="playlist",title="Videos",entries=new object[]{new{id="a"},new{id="b",live_status="is_live"},new{id="y",live_status="is_upcoming"}}},
+            new{_type="playlist",title="Shorts",entries=new object[]{new{id="a"},new{id="c",title="短片"}}},
+            new{id="z",url="https://user:secret@example.test/a"}}});
+        var cat=AuthorCatalog.FromYtDlpJson(json,source,120);
+        Check(cat.AuthorName=="作者" && cat.Items.Count==2 && cat.Items[0].Url.EndsWith("watch?v=a") &&
+            cat.Items[0].Title=="作品 a" && cat.Items[1].Kind=="short" && cat.Items[1].Index==2,"nested channel tabs, completed videos, deduplication and URL validation");
+        var channelTabs = new[] {"Videos","Live","Shorts"}.Select(tab=>new {
+            _type="playlist", title="Channel - "+tab, entries=Enumerable.Range(1,5).Select(i=>new { id=tab+i }).ToArray()
+        }).ToArray();
+        var capped = AuthorCatalog.FromYtDlpJson(Json.Serializer().Serialize(new {entries=channelTabs}),source,3);
+        Check(capped.Truncated && capped.Items.Select(item=>item.Id).SequenceEqual(new[] {"Videos1","Live1","Shorts1"}) &&
+            capped.Items[2].Kind=="short","first page of a large channel includes each available tab");
+        var flat=AuthorCatalog.FromYtDlpJson("{\"entries\":[{\"id\":\"BV1abc\"},{\"id\":\"BV2abc\"}]}","https://space.bilibili.com/123",1);
+        Check(flat.Truncated && flat.Items.Single().Url=="https://www.bilibili.com/video/BV1abc","flat Bilibili page URL and cap");
+    }
     static void CheckCookieSettings()
     {
         string file=Path.Combine(root,"cookie-settings-"+Guid.NewGuid().ToString("N")+".json");

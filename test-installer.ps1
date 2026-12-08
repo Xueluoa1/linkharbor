@@ -22,7 +22,8 @@ if ($Isolated) {
     if ($PreviousBackend) { $PreviousBackend = New-IsolatedBackend $PreviousBackend 'previous' }
 }
 $testExe = Join-Path $output 'InstallerTests.exe'
-& $compiler @defines /nologo /target:exe /main:InstallerTests /platform:x64 /optimize+ /codepage:65001 /r:System.Windows.Forms.dll /r:System.Drawing.dll "/resource:$Backend,backend" "/out:$testExe" $sources
+$background = Join-Path $root 'src/workspace-background.png'
+& $compiler @defines /nologo /target:exe /main:InstallerTests /platform:x64 /optimize+ /codepage:65001 /r:System.Windows.Forms.dll /r:System.Drawing.dll "/resource:$Backend,backend" "/resource:$background,LinkHarbor.WorkspaceBackground" "/out:$testExe" $sources
 if ($LASTEXITCODE -ne 0) { throw 'Installer tests compile failed.' }
 $testArgs = @($output)
 if ($PreviousBackend) { $testArgs += (Resolve-Path -LiteralPath $PreviousBackend).Path }

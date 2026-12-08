@@ -109,13 +109,49 @@ namespace LinkHarbor
 
     sealed class MeshPanel : Panel
     {
-        public MeshPanel() { DoubleBuffered = true; BackColor = Color.FromArgb(246,248,251); }
+        readonly Bitmap artwork;
+        Bitmap background;
+
+        public MeshPanel()
+        {
+            DoubleBuffered = true; ResizeRedraw = true; BackColor = Color.FromArgb(246,248,251);
+            using(var stream=typeof(MeshPanel).Assembly.GetManifestResourceStream("LinkHarbor.WorkspaceBackground"))
+            using(var source=new Bitmap(stream))artwork=new Bitmap(source);
+        }
+        public void PrepareBackground()
+        {
+            var size=ClientSize;
+            if(size.Width<=0 || size.Height<=0 || (background!=null && background.Size==size))return;
+            // A premultiplied bitmap lets GDI+ copy small regions without converting
+            // the entire backdrop for each transparent child.
+            var next=new Bitmap(size.Width,size.Height,System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
+            try
+            {
+                using(var g=Graphics.FromImage(next))
+                {
+                    g.Clear(BackColor);
+                    g.DrawImage(artwork,new Rectangle(Point.Empty,size),0,0,artwork.Width,artwork.Height,GraphicsUnit.Pixel);
+                }
+            }
+            catch{next.Dispose();throw;}
+            if(background!=null)background.Dispose();
+            background=next;
+        }
         protected override void OnPaintBackground(PaintEventArgs e)
         {
-            using (var b = new LinearGradientBrush(ClientRectangle, Color.FromArgb(246,247,252), Color.FromArgb(244,249,247), 45f)) e.Graphics.FillRectangle(b, ClientRectangle);
-            Theme.Glow(e.Graphics,new RectangleF(Width * .48f,Height * .54f,Width * .9f,Height * .9f),Color.FromArgb(122,249,239,186));
-            Theme.Glow(e.Graphics,new RectangleF(-Width * .1f,Height * .4f,Width * .9f,Height),Color.FromArgb(90,204,234,248));
-            Theme.Glow(e.Graphics,new RectangleF(Width * .5f,-Height * .35f,Width * .8f,Height * .85f),Color.FromArgb(90,220,224,252));
+            var dirty=Rectangle.Intersect(ClientRectangle,e.ClipRectangle);
+            if(dirty.Width<=0 || dirty.Height<=0)return;
+            PrepareBackground();
+            e.Graphics.DrawImage(background,dirty,dirty,GraphicsUnit.Pixel);
+        }
+        protected override void Dispose(bool disposing)
+        {
+            if(disposing)
+            {
+                if(background!=null)background.Dispose();
+                artwork.Dispose();
+            }
+            base.Dispose(disposing);
         }
     }
     sealed class Card : Panel
@@ -161,6 +197,7 @@ namespace LinkHarbor
         }
         protected override void OnPaintBackground(PaintEventArgs e)
         {
+            if (ClientSize.Width <= 0 || ClientSize.Height <= 0) return;
             // ButtonBase's themed transparent background can leave its rectangular
             // backing buffer untouched. Repaint the actual parent beneath the entire
             // capsule so resizing, hovering and enabling never expose stale pixels.
@@ -179,6 +216,7 @@ namespace LinkHarbor
         }
         protected override void OnPaint(PaintEventArgs e)
         {
+            if (ClientSize.Width <= 3 || ClientSize.Height <= 3) return;
             e.Graphics.SmoothingMode = SmoothingMode.AntiAlias; float scale = e.Graphics.DpiX/96f;
             bool active = Primary || Selected;
             Color fill = active ? (Enabled ? (pressed ? Color.FromArgb(30,55,195) : hover ? Color.FromArgb(54,82,246) : Theme.Blue) : Color.FromArgb(222,229,247)) : (hover && Enabled ? Color.FromArgb(233,239,248) : Color.FromArgb(246,249,251));
@@ -207,6 +245,7 @@ namespace LinkHarbor
         public Meter() { DoubleBuffered=true; SetStyle(ControlStyles.SupportsTransparentBackColor,true); BackColor=Color.Transparent; }
         protected override void OnPaint(PaintEventArgs e)
         {
+            if (ClientSize.Width <= 0 || ClientSize.Height <= 0) return;
             e.Graphics.SmoothingMode=SmoothingMode.AntiAlias;
             Theme.Fill(e.Graphics,new RectangleF(0,0,Width,Height),Height/2f,Color.FromArgb(228,234,241));
             if (Value>0) using(var p=Theme.Round(new RectangleF(0,0,Math.Max(Height,Width*Math.Min(Value,100)/100f),Height),Height/2f)) using(var b=new LinearGradientBrush(ClientRectangle,Color.FromArgb(81,119,255),Theme.Blue,0f)) e.Graphics.FillPath(b,p);
@@ -218,6 +257,7 @@ namespace LinkHarbor
         public WorkflowStrip() { DoubleBuffered=true; SetStyle(ControlStyles.SupportsTransparentBackColor,true); BackColor=Color.Transparent; }
         protected override void OnPaint(PaintEventArgs e)
         {
+            if (ClientSize.Width <= 2 || ClientSize.Height <= 2) return;
             var g=e.Graphics; g.SmoothingMode=SmoothingMode.AntiAlias; float s=g.DpiX/96f;
             using(var p=Theme.Round(new RectangleF(1,1,Width-2,Height-2),Height/2f)) using(var b=new LinearGradientBrush(ClientRectangle,Color.FromArgb(230,240,250),Color.FromArgb(245,244,211),0f)) g.FillPath(b,p);
             string[] labels={"粘贴链接","解析内容","保存到本地"};
@@ -237,6 +277,7 @@ namespace LinkHarbor
         public LinkSculpture() { DoubleBuffered=true; SetStyle(ControlStyles.SupportsTransparentBackColor,true); BackColor=Color.Transparent; }
         protected override void OnPaint(PaintEventArgs e)
         {
+            if (ClientSize.Width <= 0 || ClientSize.Height <= 0) return;
             var g=e.Graphics; g.SmoothingMode=SmoothingMode.AntiAlias; var state=g.Save(); g.ScaleTransform(Width/300f,Height/150f);
             Theme.Glow(g,new RectangleF(15,65,275,90),Color.FromArgb(80,83,111,220));
             DrawLink(g,75,76,-32); DrawLink(g,157,79,-32);
@@ -260,6 +301,7 @@ namespace LinkHarbor
         public MediaGlyph(){ DoubleBuffered=true;SetStyle(ControlStyles.SupportsTransparentBackColor,true);BackColor=Color.Transparent; }
         protected override void OnPaint(PaintEventArgs e)
         {
+            if (ClientSize.Width <= 1 || ClientSize.Height <= 1) return;
             var g=e.Graphics;g.SmoothingMode=SmoothingMode.AntiAlias;
             using(var p=Theme.Round(new RectangleF(0,0,Width-1,Height-1),20*g.DpiX/96f)) using(var b=new LinearGradientBrush(ClientRectangle,Color.FromArgb(222,233,255),Color.FromArgb(237,243,253),45f)) g.FillPath(b,p);
             Theme.Icon(g,"play",new RectangleF(Width*.27f,Height*.27f,Width*.46f,Height*.46f),Theme.Blue);
