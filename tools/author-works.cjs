@@ -362,14 +362,19 @@ function advance(site) {
             /^(下一页|下一頁|Next)$/i.test(e.textContent.trim())&&!e.disabled&&!e.classList.contains('disabled')&&e.getAttribute('aria-disabled')!=='true');
         if(next){next.click();return;}
     }
-    window.scrollBy(0,900);
+    if(site==='instagram' || site==='twitter' || site==='tiktok'){
+        window.scrollTo(0,document.documentElement.scrollHeight);
+        return;
+    }
+    window.scrollBy(0,Math.max(1400,window.innerHeight*2));
 }
 async function collect(url,root,proxy,cookies,maxItems,manual=false) {
     const site=which(url);
     if(!site)throw Error('无法识别作者主页所属平台。');
     const limit=Math.max(30,Math.min(600,Math.floor(Number(maxItems)||120)));
     if(manual && (site!=='douyin' || !profile(site,new URL(url))))throw Error('手动验证需要抖音作者主页链接。');
-    return withProfile(root,cookies,manual?240000:34000,(exe,profileDir,deadline)=>withBrowser(exe,profileDir,proxy,deadline,
+    const budget=manual?240000:Math.min(180000,Math.max(38000,20000+limit*240));
+    return withProfile(root,cookies,budget,(exe,profileDir,deadline)=>withBrowser(exe,profileDir,proxy,deadline,
         (command,listen,active)=>collectPage(site,url,cookies,limit,deadline,command,listen,active,delay,manual),manual));
 }
 async function collectPage(site,url,cookies,limit,deadline,command,listen,active,pause=delay,manual=false) {
@@ -504,7 +509,9 @@ async function collectPage(site,url,cookies,limit,deadline,command,listen,active
         if(length>remaining)delete item.preResolvedInfoJson;
         else remaining-=length;
     }
-    return {platform:site,authorName:author||pageTitle||'作者',resolvedUrl:resolved,truncated:overflow||(!ended && items.size>=limit),
+    const timedOut=Date.now()>=deadline-1800;
+    return {platform:site,authorName:author||pageTitle||'作者',resolvedUrl:resolved,
+        truncated:overflow||(!ended && (items.size>=limit || timedOut)),
         notice:notice(items.size,blocked),items:[...items.values()]};
 }
 if(require.main===module){
