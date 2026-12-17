@@ -27,6 +27,7 @@ class Tests
             Check(new Settings().Folder == Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyVideos),"拾链"), "installed downloads in user videos directory");
         } finally { File.Delete(marker); }
         CheckCookieSettings();
+        CheckDownloadSession();
         TestAuthorCatalog();
         foreach(string host in new[]{"v.kuaishou.com","chenzhongtech.com","m.weibo.cn","t.cn","vt.tiktok.com","vm.tiktok.com","x.com","twitter.com","instagram.com"})
         {
@@ -83,7 +84,10 @@ class Tests
         bool rejectLive = false; try { MediaInfo.FromJson("{\"live_status\":\"is_live\"}", "https://example.com"); } catch (InvalidOperationException) { rejectLive = true; }
         Check(rejectLive, "reject ongoing livestream");
         var dl = Arguments.Download("tools", info, root, "", "", "video", 720);
-        Check(dl.Contains("bv*[height<=?720]+ba/b[height<=?720]/bv[height<=?720]") && dl[dl.Count - 2] == "--", "bounded resolution permits unknown height and preserves URL separator");
+        Check(dl.Contains("bv*[height<=?720]+ba/b[height<=?720]/bv[height<=?720]") && dl.Contains("--add-metadata") && dl[dl.Count - 2] == "--", "bounded resolution permits unknown height, embeds metadata and preserves URL separator");
+        var dated = MediaInfo.FromJson("{\"title\":\"发布测试\",\"channel\":\"演示作者\",\"upload_date\":\"20261217\",\"formats\":[{\"vcodec\":\"avc1\",\"height\":1080}]}", "https://example.com/dated");
+        var datedDl = Arguments.Download("tools", dated, root, "", "", "video", 0);
+        Check(dated.Author == "演示作者" && dated.PublishDate == "2026-12-17" && datedDl[datedDl.IndexOf("-o") + 1].StartsWith("2026-12-17 "), "publish date prefixes output filename and preserves channel author");
         Check(Arguments.Download("tools", info, root, "", "", "mp3", 0).Contains("--audio-format"), "MP3 conversion arguments");
 
         var fake = new Engine(Path.Combine(root, "fake-tools"));
@@ -239,6 +243,30 @@ class Tests
             Settings.Update(file,s=>s.UpdateCookieFiles(new string[0]));
             Settings.Update(file,s=>s.Proxy="");
             Check(Settings.Read(file).BoundCookieFiles().Length==0 && Settings.Read(file).CookieFile==null,"clearing all bindings survives restart and later settings saves");
+        }
+        finally {if(File.Exists(file))File.Delete(file);}
+    }
+
+    static void CheckDownloadSession()
+    {
+        string file=Path.Combine(root,"session-test-"+Guid.NewGuid().ToString("N")+".json");
+        try
+        {
+            var session=new DownloadSession{
+                InputText="https://www.instagram.com/msdumpling_/",
+                Folder=root,AuthorFolder=Path.Combine(root,"msdumpling_"),AuthorLabel="msdumpling_",
+                ModeIndex=0,HeightLimit=1080,CodecIndex=1,KeepBatchNames=true,
+                Jobs=new List<ResumeJobEntry>{
+                    new ResumeJobEntry{Number=1,Url="https://example.com/1",Title="作品1",State="Complete",File=Path.Combine(root,"1.mp4")},
+                    new ResumeJobEntry{Number=2,Url="https://example.com/2",Title="作品2",State="Pending",DeferredParse=true}
+                }
+            };
+            DownloadSession.Save(file,session);
+            var loaded=DownloadSession.Load(file);
+            Check(loaded!=null && loaded.HasPending && loaded.AuthorLabel=="msdumpling_" && loaded.HeightLimit==1080 && loaded.Jobs.Count==2,"persist and reload pending download session");
+            session.Jobs[1].State="Complete";
+            DownloadSession.Save(file,session);
+            Check(!File.Exists(file) && DownloadSession.Load(file)==null,"completed session removes session file automatically");
         }
         finally {if(File.Exists(file))File.Delete(file);}
     }

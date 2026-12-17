@@ -25,7 +25,8 @@ function postInfo(post,id,ua){
         asset(assets,i+1,'live_video',[live?.url,live?.stream_url,live?.play_url,live],cdns);
     }
     return info('weibo',id,post.text_raw||post.status_title||post.text?.replace(/<[^>]*>/g,'')||post.title,ua,
-        'https://weibo.com/detail/'+id,formats,assets,'https://weibo.com/');
+        'https://weibo.com/detail/'+id,formats,assets,'https://weibo.com/',
+        {uploader:post.user?.screen_name||post.screen_name,upload_date:post.created_at});
 }
 const adapter=stateAdapter({domain:['weibo.com','weibo.cn'],sites:['weibo.com','weibo.cn','t.cn'],
     short:url=>new URL(url).hostname==='t.cn',

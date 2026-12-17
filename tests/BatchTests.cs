@@ -137,6 +137,12 @@ class BatchTests
         await runner.DownloadAsync(prepared,deepAuthor,"",new string[0],"video",0,CancellationToken.None,"original",true,true,new[]{retryDeferred[0].Media.Identity});
         Check(retryDeferred[1].Snapshot().State==JobState.Complete && File.Exists(retryDeferred[1].Snapshot().File) &&
             retryDeferred[2].Snapshot().State==JobState.Duplicate,"deferred retry resolves in slot and deduplicates against completed tasks");
+        var resumedComplete=BatchJob.FromSession(retryDeferred[0].ToSessionEntry());
+        var resumedPending=BatchJob.FromSession(new ResumeJobEntry{Number=2,Url=origin+"/slow-b.mp4",Title="续传作品",State="Pending",DeferredParse=true});
+        Check(resumedComplete.Snapshot().State==JobState.Complete && resumedComplete.Snapshot().Progress==100 &&
+            resumedPending.Snapshot().State==JobState.Canceled && resumedPending.DeferredParse,"session restore keeps completed files and queues pending items for deferred resume");
+        await runner.DownloadAsync(new[]{resumedPending},deepAuthor,"",new string[0],"video",0,CancellationToken.None,"original",true,true);
+        Check(resumedPending.Snapshot().State==JobState.Complete && File.Exists(resumedPending.Snapshot().File),"resumed pending item downloads cleanly");
     }
     static async Task CheckGallery(Engine engine,string origin,string folder)
     {

@@ -34,16 +34,57 @@ namespace LinkHarbor
         public BatchJob(int number,string url){view=new JobView{Number=number,Url=url,Title=url,Message="等待解析",Log="",File="",State=JobState.Waiting};}
         public bool DeferredParse {get;private set;}
         public string ExpectedKind {get;private set;}
+        public string ExpectedPublishDate {get;private set;}
         public static BatchJob FromAuthorWork(int number,AuthorWorkItem item)
         {
             var job=new BatchJob(number,Arguments.ValidateUrl(item.Url));
             job.ExpectedKind=item.Kind;
+            job.ExpectedPublishDate=item.PublishDate??"";
             job.DeferredParse=true;
             job.view.Title=item.Title;
             job.view.Message="等待获取媒体流";
             if(!String.IsNullOrWhiteSpace(item.PreResolvedInfoJson))
                 job.Parsed(MediaInfo.FromJson(item.PreResolvedInfoJson,item.Url,true));
             return job;
+        }
+        public static BatchJob FromSession(ResumeJobEntry entry)
+        {
+            string link=Arguments.ValidateUrl(entry.Url);
+            var job=new BatchJob(entry.Number>0?entry.Number:1,link);
+            job.ExpectedKind=entry.ExpectedKind;
+            job.ExpectedPublishDate=entry.PublishDate??"";
+            job.view.Title=String.IsNullOrWhiteSpace(entry.Title)?link:entry.Title;
+            if(entry.State=="Complete" && !String.IsNullOrWhiteSpace(entry.File) &&
+                (File.Exists(entry.File) || Directory.Exists(entry.File)))
+            {
+                job.DeferredParse=entry.DeferredParse;
+                job.view.File=entry.File;
+                job.view.Progress=100;
+                job.view.State=JobState.Complete;
+                job.view.Message="已保存："+Path.GetFileName(entry.File);
+                return job;
+            }
+            if(entry.State=="Duplicate")
+            {
+                job.DeferredParse=entry.DeferredParse;
+                job.view.State=JobState.Duplicate;
+                job.view.Message=String.IsNullOrWhiteSpace(entry.Message)?"本批次已有相同作品":entry.Message;
+                return job;
+            }
+            job.DeferredParse=true;
+            job.view.State=JobState.Canceled;
+            job.view.Message="上次下载中断，可继续下载";
+            return job;
+        }
+        public ResumeJobEntry ToSessionEntry()
+        {
+            var v=Snapshot();
+            string state=v.State==JobState.Complete?"Complete":v.State==JobState.Duplicate?"Duplicate":v.State==JobState.Failed?"Failed":"Pending";
+            return new ResumeJobEntry{
+                Number=v.Number,Url=v.Url,Title=v.Title,ExpectedKind=ExpectedKind,
+                PublishDate=!String.IsNullOrEmpty(Media!=null?Media.PublishDate:null)?Media.PublishDate:ExpectedPublishDate,
+                DeferredParse=DeferredParse || Media==null,State=state,File=v.File,Message=v.Message
+            };
         }
         public JobView Snapshot()
         {
@@ -55,6 +96,8 @@ namespace LinkHarbor
         {
             lock(sync)
             {
+                if(String.IsNullOrEmpty(media.PublishDate) && !String.IsNullOrEmpty(ExpectedPublishDate))
+                    media.PublishDate=ExpectedPublishDate;
                 Media=media;
                 if(!DeferredParse || AuthorWorkItem.HasTitle(media.Title,media.Id) || !AuthorWorkItem.HasTitle(view.Title,media.Id))
                     view.Title=media.Title;
@@ -500,7 +543,13 @@ namespace LinkHarbor
                     var args=Arguments.Download(engine.ToolsPath,job.Media,folder,effective,"",mode,height,codec);
                     SetConnection(args,job.Media.Url,bypassDomestic,copy.Path);
                     int templateIndex=args.IndexOf("-o")+1;
-                    args[templateIndex]=prefix+args[templateIndex];
+                    if(prefix.Length>0)
+                    {
+                        string dateLead=!String.IsNullOrEmpty(job.Media.PublishDate)?job.Media.PublishDate+" ":"";
+                        if(dateLead.Length>0 && args[templateIndex].StartsWith(dateLead,StringComparison.Ordinal))
+                            args[templateIndex]=dateLead+prefix+args[templateIndex].Substring(dateLead.Length);
+                        else args[templateIndex]=prefix+args[templateIndex];
+                    }
                     RunResult result;
                     if(job.Media.PreResolvedInfoJson==null)result=await engine.Run(args,token,job.ApplyLine,false);
                     else
@@ -585,9 +634,10 @@ namespace LinkHarbor
             string id=SafeComponent(media.Id??"",36);
             bool multi=media.Assets.Count>1;
             int reserve=multi?229:244;
-            int limit=Math.Min(70,reserve-root.Length-prefix.Length-id.Length);
+            string dateLead=!String.IsNullOrEmpty(media.PublishDate)?media.PublishDate+" ":"";
+            int limit=Math.Min(70,reserve-root.Length-dateLead.Length-prefix.Length-id.Length);
             if(limit<1)throw new IOException("保存位置路径过长，请选择较短的目录。");
-            string stem=prefix+SafeComponent(media.Title,limit)+" ["+id+"]";
+            string stem=dateLead+prefix+SafeComponent(media.Title,limit)+" ["+id+"]";
             if(Regex.IsMatch(stem,@"^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])\.",RegexOptions.IgnoreCase))stem="_"+stem;
             string directory=multi?Path.Combine(root,stem):root,output=directory;
             Directory.CreateDirectory(directory);
@@ -720,7 +770,7 @@ namespace LinkHarbor
             try
             {
                 progress(0);log("保留原文件："+source);
-                var args = new List<string>{"-hide_banner","-nostdin","-n","-loglevel","error","-i",source,"-map","0:v:0","-map","0:a:0?","-vf","scale=trunc(iw/2)*2:trunc(ih/2)*2","-pix_fmt","yuv420p","-threads","2","-c:a","aac","-b:a","192k","-movflags","+faststart","-progress","pipe:1","-nostats"};
+                var args = new List<string>{"-hide_banner","-nostdin","-n","-loglevel","error","-i",source,"-map","0:v:0","-map","0:a:0?","-map_metadata","0","-vf","scale=trunc(iw/2)*2:trunc(ih/2)*2","-pix_fmt","yuv420p","-threads","2","-c:a","aac","-b:a","192k","-movflags","+faststart","-progress","pipe:1","-nostats"};
                 if (codec == "av1") args.AddRange(new[]{"-c:v","libaom-av1","-cpu-used","6","-crf","30","-b:v","0","-row-mt","1"});
                 else args.AddRange(new[]{"-c:v",codec=="h264"?"libx264":"libx265","-preset","medium","-crf",codec=="h264"?"20":"24"});
                 if(codec=="h265")args.AddRange(new[]{"-tag:v","hvc1","-x265-params","pools=2:frame-threads=2:log-level=error"});

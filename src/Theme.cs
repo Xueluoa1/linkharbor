@@ -22,6 +22,30 @@ namespace LinkHarbor
             return (e.AllowedEffect & DragDropEffects.Copy)!=0 && paths!=null && paths.Length==1 &&
                 System.IO.Directory.Exists(paths[0]) ? paths[0] : null;
         }
+        public static void ConfigureQuality(Graphics g)
+        {
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+            g.CompositingQuality = CompositingQuality.HighQuality;
+            g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+        }
+        public static void PaintParentBackground(Control control, PaintEventArgs e)
+        {
+            if (control.Parent == null) { e.Graphics.Clear(Surface); return; }
+            var state = e.Graphics.Save();
+            try
+            {
+                e.Graphics.TranslateTransform(-control.Left, -control.Top);
+                using (var parentPaint = new PaintEventArgs(e.Graphics, control.Bounds))
+                {
+                    typeof(Control).GetMethod("InvokePaintBackground", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)
+                        .Invoke(control, new object[] { control.Parent, parentPaint });
+                    typeof(Control).GetMethod("InvokePaint", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)
+                        .Invoke(control, new object[] { control.Parent, parentPaint });
+                }
+            }
+            finally { e.Graphics.Restore(state); }
+        }
         public static GraphicsPath Round(RectangleF r, float radius)
         {
             var p = new GraphicsPath(); float d = Math.Min(radius * 2, Math.Min(r.Width, r.Height));
@@ -129,6 +153,7 @@ namespace LinkHarbor
             {
                 using(var g=Graphics.FromImage(next))
                 {
+                    Theme.ConfigureQuality(g);
                     g.Clear(BackColor);
                     g.DrawImage(artwork,new Rectangle(Point.Empty,size),0,0,artwork.Width,artwork.Height,GraphicsUnit.Pixel);
                 }
@@ -173,13 +198,16 @@ namespace LinkHarbor
         public Card() { DoubleBuffered = true; BackColor = Color.Transparent; }
         protected override void OnPaint(PaintEventArgs e)
         {
-            base.OnPaint(e); float scale = e.Graphics.DpiX / 96f; e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-            var r = new RectangleF(1,1,Width-3,Height-4);
-            Theme.Fill(e.Graphics,new RectangleF(1,3,Width-3,Height-4),Radius*scale,Color.FromArgb(12,119,138,161));
-            Theme.Fill(e.Graphics,r,Radius*scale,FillColor);
-            Color border=Color.FromArgb(215,255,255,255);
-            if(InteractiveBorder)border=ContainsFocus ? Theme.Blue : ClientRectangle.Contains(PointToClient(Cursor.Position)) ? Theme.HoverBorder : Theme.Border;
-            Theme.Line(e.Graphics,r,Radius*scale,border,InteractiveBorder && ContainsFocus ? 1.5f*scale : 1);
+            base.OnPaint(e);
+            if (ClientSize.Width <= 3 || ClientSize.Height <= 4) return;
+            float scale = e.Graphics.DpiX / 96f;
+            Theme.ConfigureQuality(e.Graphics);
+            var r = new RectangleF(1f, 1f, Width - 2.5f, Height - 3.5f);
+            Theme.Fill(e.Graphics, new RectangleF(1f, 2.5f, Width - 2.5f, Height - 3.5f), Radius * scale, Color.FromArgb(12, 119, 138, 161));
+            Theme.Fill(e.Graphics, r, Radius * scale, FillColor);
+            Color border = Color.FromArgb(215, 255, 255, 255);
+            if (InteractiveBorder) border = ContainsFocus ? Theme.Blue : ClientRectangle.Contains(PointToClient(Cursor.Position)) ? Theme.HoverBorder : Theme.Border;
+            Theme.Line(e.Graphics, r, Radius * scale, border, InteractiveBorder && ContainsFocus ? 1.5f * scale : 1f);
         }
     }
     sealed class SoftButton : Button
@@ -217,21 +245,26 @@ namespace LinkHarbor
         protected override void OnPaint(PaintEventArgs e)
         {
             if (ClientSize.Width <= 3 || ClientSize.Height <= 3) return;
-            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias; float scale = e.Graphics.DpiX/96f;
+            Theme.ConfigureQuality(e.Graphics); float scale = e.Graphics.DpiX/96f;
             bool active = Primary || Selected;
             Color fill = active ? (Enabled ? (pressed ? Color.FromArgb(30,55,195) : hover ? Color.FromArgb(54,82,246) : Theme.Blue) : Color.FromArgb(222,229,247)) : (hover && Enabled ? Color.FromArgb(233,239,248) : Color.FromArgb(246,249,251));
-            var rect = new RectangleF(1,1,Width-3,Height-3);
+            var rect = new RectangleF(1f, 1f, Width - 2.5f, Height - 2.5f);
             Theme.Fill(e.Graphics,rect,Height/2f,fill); Theme.Line(e.Graphics,rect,Height/2f,active ? Color.FromArgb(20,Theme.Blue) : Theme.Border,scale);
             Color foreground = !Enabled ? Color.FromArgb(137,150,174) : active ? Color.White : Theme.Ink;
-            int icon = Symbol=="link" ? (int)(Math.Min(Width,Height)*.81f) : (int)(20*scale), gap = (int)(8*scale);
+            int icon = Symbol=="link" ? (int)(Math.Min(Width,Height)*.81f) : (int)(18*scale), gap = (int)(7*scale);
             if (!String.IsNullOrEmpty(Symbol) && String.IsNullOrEmpty(Text)) Theme.Icon(e.Graphics,Symbol,new RectangleF((Width-icon)/2f,(Height-icon)/2f,icon,icon),foreground);
             else
             {
-                int tw = TextRenderer.MeasureText(Text,Font).Width, whole = tw + (String.IsNullOrEmpty(Symbol) ? 0 : icon + gap), x = (Width-whole)/2;
+                const TextFormatFlags measureFlags = TextFormatFlags.NoPadding | TextFormatFlags.SingleLine;
+                int pad = (int)(8 * scale);
+                int maxTextW = Math.Max(8, Width - pad * 2 - (String.IsNullOrEmpty(Symbol) ? 0 : icon + gap));
+                int tw = Math.Min(maxTextW, TextRenderer.MeasureText(e.Graphics, Text, Font, new Size(int.MaxValue, Height), measureFlags).Width);
+                int whole = tw + (String.IsNullOrEmpty(Symbol) ? 0 : icon + gap);
+                int x = Math.Max(pad, (Width - whole) / 2);
                 if (!String.IsNullOrEmpty(Symbol)) { Theme.Icon(e.Graphics,Symbol,new RectangleF(x,(Height-icon)/2f,icon,icon),foreground); x += icon+gap; }
-                TextRenderer.DrawText(e.Graphics,Text,Font,new Rectangle(x,0,tw,Height),foreground,TextFormatFlags.VerticalCenter|TextFormatFlags.HorizontalCenter|TextFormatFlags.SingleLine);
+                TextRenderer.DrawText(e.Graphics,Text,Font,new Rectangle(x,0,Math.Max(8, Width - x - pad + 2),Height),foreground,TextFormatFlags.VerticalCenter|TextFormatFlags.Left|TextFormatFlags.SingleLine|TextFormatFlags.NoPadding|TextFormatFlags.EndEllipsis);
             }
-            if (Focused && ShowFocusCues) Theme.Line(e.Graphics,new RectangleF(4,4,Width-9,Height-9),Height/2f,active ? Color.White : Theme.Blue,1);
+            if (Focused && ShowFocusCues) Theme.Line(e.Graphics,new RectangleF(4,4,Width-8.5f,Height-8.5f),Height/2f,active ? Color.White : Theme.Blue,1);
         }
         protected override void OnMouseEnter(EventArgs e) { hover=true; Invalidate(); base.OnMouseEnter(e); }
         protected override void OnMouseLeave(EventArgs e) { hover=false; pressed=false; Invalidate(); base.OnMouseLeave(e); }
@@ -246,7 +279,7 @@ namespace LinkHarbor
         protected override void OnPaint(PaintEventArgs e)
         {
             if (ClientSize.Width <= 0 || ClientSize.Height <= 0) return;
-            e.Graphics.SmoothingMode=SmoothingMode.AntiAlias;
+            Theme.ConfigureQuality(e.Graphics);
             Theme.Fill(e.Graphics,new RectangleF(0,0,Width,Height),Height/2f,Color.FromArgb(228,234,241));
             if (Value>0) using(var p=Theme.Round(new RectangleF(0,0,Math.Max(Height,Width*Math.Min(Value,100)/100f),Height),Height/2f)) using(var b=new LinearGradientBrush(ClientRectangle,Color.FromArgb(81,119,255),Theme.Blue,0f)) e.Graphics.FillPath(b,p);
         }
@@ -258,7 +291,7 @@ namespace LinkHarbor
         protected override void OnPaint(PaintEventArgs e)
         {
             if (ClientSize.Width <= 2 || ClientSize.Height <= 2) return;
-            var g=e.Graphics; g.SmoothingMode=SmoothingMode.AntiAlias; float s=g.DpiX/96f;
+            var g=e.Graphics; Theme.ConfigureQuality(g); float s=g.DpiX/96f;
             using(var p=Theme.Round(new RectangleF(1,1,Width-2,Height-2),Height/2f)) using(var b=new LinearGradientBrush(ClientRectangle,Color.FromArgb(230,240,250),Color.FromArgb(245,244,211),0f)) g.FillPath(b,p);
             string[] labels={"粘贴链接","解析内容","保存到本地"};
             for(int i=0;i<3;i++)
@@ -302,7 +335,7 @@ namespace LinkHarbor
         protected override void OnPaint(PaintEventArgs e)
         {
             if (ClientSize.Width <= 1 || ClientSize.Height <= 1) return;
-            var g=e.Graphics;g.SmoothingMode=SmoothingMode.AntiAlias;
+            var g=e.Graphics; Theme.ConfigureQuality(g);
             using(var p=Theme.Round(new RectangleF(0,0,Width-1,Height-1),20*g.DpiX/96f)) using(var b=new LinearGradientBrush(ClientRectangle,Color.FromArgb(222,233,255),Color.FromArgb(237,243,253),45f)) g.FillPath(b,p);
             Theme.Icon(g,"play",new RectangleF(Width*.27f,Height*.27f,Width*.46f,Height*.46f),Theme.Blue);
         }

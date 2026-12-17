@@ -32,10 +32,38 @@ function owns(raw,domains){
     try{const u=new URL(raw);return ['https:','http:'].includes(u.protocol)&&!u.username&&!u.password&&domainMatches(u.hostname,domains);}
     catch{return false;}
 }
-function info(site,id,title,ua,page,formats,assets,referer){
+function uploadDate(value){
+    if(value==null||value==='')return '';
+    if(typeof value==='string'){
+        const s=value.trim();
+        if(/^\d{8}$/.test(s))return s;
+        const iso=s.match(/^(\d{4})-(\d{2})-(\d{2})(?:$|[T\s])/);
+        if(iso)return iso[1]+iso[2]+iso[3];
+        if(/^\d{9,13}$/.test(s))return uploadDate(Number(s));
+        const parsed=Date.parse(s);
+        if(!Number.isNaN(parsed))return uploadDate(parsed);
+        return '';
+    }
+    if(typeof value==='number' && Number.isFinite(value) && value>0){
+        const ms=value<1e12?value*1000:value;
+        const d=new Date(ms);
+        if(Number.isNaN(d.getTime()) || d.getFullYear()<2000 || d.getFullYear()>2100)return '';
+        return String(d.getFullYear())+String(d.getMonth()+1).padStart(2,'0')+String(d.getDate()).padStart(2,'0');
+    }
+    return '';
+}
+function formatDate(value){
+    const d=uploadDate(value);
+    return d?d.slice(0,4)+'-'+d.slice(4,6)+'-'+d.slice(6,8):'';
+}
+function info(site,id,title,ua,page,formats,assets,referer,extra={}){
     if(!formats.length&&!assets.length)throw Error('此作品未提供可用的播放流或图集。');
-    return {id,title:title||id,extractor:site,extractor_key:site,webpage_url:page,formats,_linkharbor_assets:assets,
+    const out={id,title:title||id,extractor:site,extractor_key:site,webpage_url:page,formats,_linkharbor_assets:assets,
         http_headers:{Referer:referer,'User-Agent':ua}};
+    if(extra.uploader)out.uploader=String(extra.uploader).trim();
+    const date=uploadDate(extra.upload_date);
+    if(date)out.upload_date=date;
+    return out;
 }
 // Only walk JSON data associated with the requested post. Never evaluate embedded scripts.
 function findObjects(root,predicate){
@@ -75,4 +103,4 @@ function stateAdapter({domain,sites,idOf,keys,items,roots,info,response,short}){
                 JSON.stringify(target)+','+items.toString()+','+keys.toString()+','+roots.toString()+')})()';
         }};
 }
-module.exports={networks,validUrl,firstUrl,asset,owns,info,findObjects,stateAdapter};
+module.exports={networks,validUrl,firstUrl,asset,owns,info,findObjects,stateAdapter,uploadDate,formatDate};

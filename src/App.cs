@@ -14,9 +14,12 @@ namespace LinkHarbor
     static class Program
     {
         [DllImport("user32.dll")] static extern bool SetProcessDPIAware();
+        [DllImport("user32.dll")] static extern bool SetProcessDpiAwarenessContext(IntPtr value);
         [STAThread] static void Main(string[] args)
         {
-            SetProcessDPIAware(); Application.EnableVisualStyles(); Application.SetCompatibleTextRenderingDefault(false);
+            try { if (!SetProcessDpiAwarenessContext((IntPtr)(-4))) SetProcessDPIAware(); }
+            catch { try { SetProcessDPIAware(); } catch { } }
+            Application.EnableVisualStyles(); Application.SetCompatibleTextRenderingDefault(false);
             Application.ThreadException += (s, e) => MessageBox.Show(e.Exception.Message, "拾链 · 出现问题", MessageBoxButtons.OK, MessageBoxIcon.Error);
             Application.Run(new MainForm(args));
         }
@@ -30,18 +33,31 @@ namespace LinkHarbor
         bool hover,menuOpen;
         public int SelectedIndex { get { return selected; } set { selected = value; Invalidate(); if (SelectedIndexChanged != null) SelectedIndexChanged(this, EventArgs.Empty); } }
         public object SelectedItem { get { return selected >= 0 && selected < Items.Count ? Items[selected] : null; } }
-        public ChoiceBox() { DoubleBuffered = true; TabStop = true; Cursor = Cursors.Hand; AccessibleRole = AccessibleRole.ComboBox; SetStyle(ControlStyles.Selectable | ControlStyles.SupportsTransparentBackColor, true); BackColor = Color.Transparent; }
+        public ChoiceBox()
+        {
+            DoubleBuffered = true; TabStop = true; Cursor = Cursors.Hand; AccessibleRole = AccessibleRole.ComboBox;
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.Selectable | ControlStyles.SupportsTransparentBackColor | ControlStyles.ResizeRedraw, true);
+            SetStyle(ControlStyles.Opaque, false);
+            BackColor = Color.Transparent;
+        }
+        protected override void OnPaintBackground(PaintEventArgs e)
+        {
+            if (ClientSize.Width <= 0 || ClientSize.Height <= 0) return;
+            Theme.PaintParentBackground(this, e);
+        }
         protected override void OnPaint(PaintEventArgs e)
         {
-            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+            if (ClientSize.Width <= 3 || ClientSize.Height <= 3) return;
+            Theme.ConfigureQuality(e.Graphics);
             float scale = e.Graphics.DpiX / 96f;
-            Theme.Fill(e.Graphics, new RectangleF(1,1,Width-3,Height-3), 13*scale, Enabled ? Color.White : Color.FromArgb(241,244,248));
-            Theme.Line(e.Graphics, new RectangleF(1,1,Width-3,Height-3), 13*scale, Focused || menuOpen ? Theme.Blue : Enabled && hover ? Theme.HoverBorder : Theme.Border, (Focused || menuOpen ? 1.5f : 1f)*scale);
+            var rect = new RectangleF(1f, 1f, Width - 2.5f, Height - 2.5f);
+            Theme.Fill(e.Graphics, rect, 13 * scale, Enabled ? Color.White : Color.FromArgb(241, 244, 248));
+            Theme.Line(e.Graphics, rect, 13 * scale, Focused || menuOpen ? Theme.Blue : Enabled && hover ? Theme.HoverBorder : Theme.Border, (Focused || menuOpen ? 1.5f : 1f) * scale);
             var color = Enabled ? Theme.Ink : Theme.Muted;
-            TextRenderer.DrawText(e.Graphics, SelectedItem == null ? "请选择" : SelectedItem.ToString(), Font, new Rectangle((int)(12*scale), 0, Width - (int)(36*scale), Height), color, TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
-            float x=Width-15*scale,y=Height/2f,dy=(menuOpen?-2:2)*scale;
-            using(var pen=new Pen(color,1.5f*scale){StartCap=LineCap.Round,EndCap=LineCap.Round,LineJoin=LineJoin.Round})
-                e.Graphics.DrawLines(pen,new[]{new PointF(x-4*scale,y-dy),new PointF(x,y+dy),new PointF(x+4*scale,y-dy)});
+            TextRenderer.DrawText(e.Graphics, SelectedItem == null ? "请选择" : SelectedItem.ToString(), Font, new Rectangle((int)(12 * scale), 0, Math.Max(8, Width - (int)(34 * scale)), Height), color, TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
+            float x = Width - 15 * scale, y = Height / 2f, dy = (menuOpen ? -2 : 2) * scale;
+            using (var pen = new Pen(color, 1.5f * scale) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round })
+                e.Graphics.DrawLines(pen, new[] { new PointF(x - 4 * scale, y - dy), new PointF(x, y + dy), new PointF(x + 4 * scale, y - dy) });
         }
         void ShowChoices()
         {
@@ -76,6 +92,7 @@ namespace LinkHarbor
         static readonly Color Ink = Theme.Ink, Muted = Theme.Muted, Blue = Theme.Blue;
         readonly Engine engine;
         readonly string settingsFile;
+        readonly string sessionFile;
         readonly bool diagnostics;
         TextBox url, folder, proxy, log;
         Label mediaTitle, mediaMeta, status, detail, percent, cookieLabel, modeHint;
@@ -100,11 +117,12 @@ namespace LinkHarbor
             diagnostics = args.Length > 0 && (args[0] == "--screenshot" || args[0] == "--smoke-test");
             engine = new Engine(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "tools"));
             settingsFile = AppPaths.SettingsFile;
+            sessionFile = AppPaths.SessionFile;
             BuildInterface();
             LoadSettings(); ResetMedia();
             InitializeTaskUpdates();
             if(diagnostics)proxy.Text="";
-            Shown += (s, e) => { try { engine.Check(); } catch (Exception ex) { SetError(ex.Message); } url.Focus(); };
+            Shown += (s, e) => { try { engine.Check(); } catch (Exception ex) { SetError(ex.Message); } url.Focus(); if (!diagnostics) BeginInvoke(new Action(TryRestoreSession)); };
             FormClosing += HandleClosing;
             if (args.Length == 2 && args[0] == "--screenshot")
             {
@@ -363,8 +381,8 @@ namespace LinkHarbor
             clearLink.Enabled=!busy && (url.TextLength>0 || jobs.Count>0);
             clearCookies.Enabled=!busy && cookieFiles.Length>0;
             RefreshPlayback();
-            bool deferred=authorFolder!=null && jobs.Any(j=>j.DeferredParse && j.Media==null && j.Snapshot().State!=JobState.Duplicate);
-            mode.Enabled = !busy && (media!=null || authorFolder!=null);
+            bool deferred=jobs.Any(j=>j.DeferredParse && j.Media==null && j.Snapshot().State!=JobState.Duplicate);
+            mode.Enabled = !busy && (media!=null || authorFolder!=null || deferred || sessionRestored);
             quality.Enabled = mode.Enabled && mode.SelectedIndex==0 && (deferred || jobs.Any(j=>j.Media!=null&&j.Media.HasVideo&&j.Snapshot().State!=JobState.Duplicate));
             videoCodec.Enabled=quality.Enabled;
             download.Enabled = !busy && (deferred || jobs.Any(j=>j.Media!=null && j.Snapshot().State!=JobState.Duplicate &&
@@ -443,7 +461,7 @@ namespace LinkHarbor
                 SetStatus("授权结束后退出","请关闭登录浏览器窗口。拾链将在授权信息保存完毕后自动退出。");
                 return;
             }
-            if (MessageBox.Show(this, "当前任务还未完成。取消任务并退出？", "退出拾链", MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes) { closePending = true; CancelOperation(); }
+            if (MessageBox.Show(this, "当前任务还未完成。保存进度并退出？（下次打开拾链可继续下载）", "退出拾链", MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes) { SaveSession(); closePending = true; CancelOperation(); }
         }
     }
 }

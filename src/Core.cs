@@ -21,6 +21,7 @@ namespace LinkHarbor
     {
         public static bool Installed { get { return File.Exists(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "installed-mode")); } }
         public static string SettingsFile { get { return Path.Combine(Installed ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "LinkHarbor") : AppDomain.CurrentDomain.BaseDirectory, "settings.json"); } }
+        public static string SessionFile { get { return Path.Combine(Path.GetDirectoryName(SettingsFile), "session.json"); } }
         public static string DefaultDownloads { get { return Path.Combine(Installed ? Environment.GetFolderPath(Environment.SpecialFolder.MyVideos) : AppDomain.CurrentDomain.BaseDirectory, Installed ? "拾链" : "下载"); } }
         public static string BrowserProfilePath { get { return Path.Combine(Installed
             ? Path.GetDirectoryName(SettingsFile)
@@ -115,6 +116,82 @@ namespace LinkHarbor
         }
     }
 
+    public sealed class ResumeJobEntry
+    {
+        public int Number { get; set; }
+        public string Url { get; set; }
+        public string Title { get; set; }
+        public string ExpectedKind { get; set; }
+        public string PublishDate { get; set; }
+        public bool DeferredParse { get; set; }
+        public string State { get; set; }
+        public string File { get; set; }
+        public string Message { get; set; }
+    }
+
+    public sealed class DownloadSession
+    {
+        public string InputText { get; set; }
+        public string Folder { get; set; }
+        public string AuthorFolder { get; set; }
+        public string AuthorLabel { get; set; }
+        public int ModeIndex { get; set; }
+        public int HeightLimit { get; set; }
+        public int CodecIndex { get; set; }
+        public bool KeepBatchNames { get; set; }
+        public List<ResumeJobEntry> Jobs { get; set; }
+        public DownloadSession() { Jobs = new List<ResumeJobEntry>(); }
+        public bool HasPending
+        {
+            get
+            {
+                return Jobs != null && Jobs.Any(j => j != null && !String.IsNullOrWhiteSpace(j.Url) &&
+                    j.State != "Complete" && j.State != "Duplicate");
+            }
+        }
+        public static DownloadSession Load(string path)
+        {
+            if (String.IsNullOrWhiteSpace(path) || !File.Exists(path)) return null;
+            try
+            {
+                string json = File.ReadAllText(path, Encoding.UTF8);
+                var session = Json.Serializer().Deserialize<DownloadSession>(json);
+                if (session == null || session.Jobs == null || session.Jobs.Count == 0) return null;
+                session.Jobs = session.Jobs.Where(j => j != null && Arguments.IsVideoLink(j.Url)).ToList();
+                return session.HasPending ? session : null;
+            }
+            catch { return null; }
+        }
+        public static void Save(string path, DownloadSession session)
+        {
+            if (String.IsNullOrWhiteSpace(path)) return;
+            if (session == null || !session.HasPending) { Clear(path); return; }
+            using (var mutex = new Mutex(false, @"Local\LinkHarbor.Session"))
+            {
+                try { if (!mutex.WaitOne(2000)) return; }
+                catch (AbandonedMutexException) { }
+                try
+                {
+                    Directory.CreateDirectory(Path.GetDirectoryName(path));
+                    string temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+                    try
+                    {
+                        File.WriteAllText(temp, Json.Serializer().Serialize(session), new UTF8Encoding(false));
+                        if (File.Exists(path)) File.Replace(temp, path, null);
+                        else File.Move(temp, path);
+                    }
+                    finally { if (File.Exists(temp)) try { File.Delete(temp); } catch { } }
+                }
+                finally { mutex.ReleaseMutex(); }
+            }
+        }
+        public static void Clear(string path)
+        {
+            if (String.IsNullOrWhiteSpace(path) || !File.Exists(path)) return;
+            try { File.Delete(path); } catch { }
+        }
+    }
+
     public sealed class GalleryAsset
     {
         public int Index;
@@ -123,7 +200,7 @@ namespace LinkHarbor
 
     public sealed class MediaInfo
     {
-        public string Url, Title, Author, Identity, Id, Extractor;
+        public string Url, Title, Author, PublishDate, Identity, Id, Extractor;
         public readonly List<GalleryAsset> Assets = new List<GalleryAsset>();
         public readonly Dictionary<string,string> HttpHeaders = new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
         public bool HasImages { get { return Assets.Count > 0; } }
@@ -134,6 +211,32 @@ namespace LinkHarbor
         public List<int> Heights = new List<int>();
         public int FormatCount;
         internal bool CheckPlaybackCandidates;
+        internal static string FormatPublishDate(string raw, double timestamp = 0)
+        {
+            if (!String.IsNullOrWhiteSpace(raw))
+            {
+                string s = raw.Trim();
+                if (Regex.IsMatch(s, @"^\d{8}$"))
+                    return s.Substring(0, 4) + "-" + s.Substring(4, 2) + "-" + s.Substring(6, 2);
+                var iso = Regex.Match(s, @"^(\d{4}-\d{2}-\d{2})(?:$|[T\s])");
+                if (iso.Success) return iso.Groups[1].Value;
+            }
+            if (!Double.IsNaN(timestamp) && !Double.IsInfinity(timestamp) && timestamp > 946684800 && timestamp < 4102444800)
+            {
+                var dt = new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc).AddSeconds(timestamp).ToLocalTime();
+                return dt.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+            }
+            return "";
+        }
+        internal static string ParsePublishDate(Dictionary<string, object> d)
+        {
+            string raw = Json.Text(d, "upload_date");
+            if (String.IsNullOrWhiteSpace(raw)) raw = Json.Text(d, "release_date");
+            if (String.IsNullOrWhiteSpace(raw)) raw = Json.Text(d, "publishDate");
+            double ts = Json.Number(d, "timestamp");
+            if (ts <= 0) ts = Json.Number(d, "release_timestamp");
+            return FormatPublishDate(raw, ts);
+        }
         internal static string FormatDuration(double seconds)
         {
             if (Double.IsNaN(seconds) || Double.IsInfinity(seconds) || seconds <= 0 || seconds > 35999999)
@@ -153,7 +256,9 @@ namespace LinkHarbor
                 if(d==null || (!d.ContainsKey("formats") && String.IsNullOrEmpty(Json.Text(d,"url"))) || Json.Text(d,"_type").StartsWith("url"))
                     throw new InvalidOperationException("播放列表中没有可用的媒体条目，请粘贴具体作品链接。");
             }
-            var info = new MediaInfo { Url = url, Title = Json.Text(d, "title"), Author = Json.Text(d, "uploader"), Duration = Json.Number(d, "duration"), Live = Json.Text(d, "live_status") == "is_live" };
+            string author = new[] { "uploader", "channel", "creator", "artist", "uploader_id" }
+                .Select(k => Json.Text(d, k)).FirstOrDefault(s => !String.IsNullOrWhiteSpace(s)) ?? "";
+            var info = new MediaInfo { Url = url, Title = Json.Text(d, "title"), Author = author.Trim(), PublishDate = ParsePublishDate(d), Duration = Json.Number(d, "duration"), Live = Json.Text(d, "live_status") == "is_live" };
             object assets, headers;
             if(resolvedPage && d.TryGetValue("_linkharbor_assets",out assets) && assets is IList)
             {
@@ -233,7 +338,7 @@ namespace LinkHarbor
     public sealed class AuthorWorkItem
     {
         public int Index;
-        public string Id, Title, Url, Kind, PreResolvedInfoJson;
+        public string Id, Title, Url, Kind, PublishDate, PreResolvedInfoJson;
         public double Duration;
         internal string Key { get { return String.IsNullOrEmpty(Id) ? Url : Id; } }
         internal static bool HasTitle(string title,string id)
@@ -247,6 +352,8 @@ namespace LinkHarbor
         {
             if (!HasTitle(Title,Id) && HasTitle(other.Title,Id))
                 Title=other.Title;
+            if (String.IsNullOrEmpty(PublishDate) && !String.IsNullOrEmpty(other.PublishDate))
+                PublishDate=other.PublishDate;
         }
     }
 
@@ -398,6 +505,7 @@ namespace LinkHarbor
                 else return;
             }
             Add(new AuthorWorkItem{Id=id,Title=PlaylistTitle(row,id),Url=url,Duration=Json.Number(row,"duration"),
+                PublishDate=MediaInfo.ParsePublishDate(row),
                 Kind=shorts || new Uri(url).AbsolutePath.Contains("/shorts/")?"short":"video"},limit);
         }
         string PlaylistTitle(Dictionary<string,object> row,string id)
@@ -432,6 +540,7 @@ namespace LinkHarbor
             }
             foreach(var row in Rows(data,"items"))catalog.Add(new AuthorWorkItem{Id=Json.Text(row,"id"),Title=Json.Text(row,"title"),
                 Url=Json.Text(row,"url"),Duration=Json.Number(row,"duration"),Kind=Json.Text(row,"kind"),
+                PublishDate=MediaInfo.ParsePublishDate(row),
                 PreResolvedInfoJson=Json.Text(row,"preResolvedInfoJson")},limit);
             return catalog;
         }
@@ -690,7 +799,8 @@ namespace LinkHarbor
             if(info.CheckPlaybackCandidates)a.Add("--check-formats");
             string fullFolder = Path.GetFullPath(folder);
             int trimLength = Math.Max(32, Math.Min(110, 230 - fullFolder.Length));
-            a.AddRange(new[] { "--newline", "--progress", "--progress-delta", "0.3", "--no-simulate", "--no-overwrites", "--continue", "--windows-filenames", "--trim-filenames", trimLength.ToString(CultureInfo.InvariantCulture), "-P", folder, "-o", "%(title).70s [%(id)s].%(ext)s", "--progress-template", "download:__PROGRESS__%(progress)j", "--print", "after_move:__FILE__%(filepath)j" });
+            string datePrefix = !String.IsNullOrEmpty(info.PublishDate) ? info.PublishDate + " " : "";
+            a.AddRange(new[] { "--newline", "--progress", "--progress-delta", "0.3", "--no-simulate", "--no-overwrites", "--continue", "--add-metadata", "--windows-filenames", "--trim-filenames", trimLength.ToString(CultureInfo.InvariantCulture), "-P", folder, "-o", datePrefix + "%(title).70s [%(id)s].%(ext)s", "--progress-template", "download:__PROGRESS__%(progress)j", "--print", "after_move:__FILE__%(filepath)j" });
             a.AddRange(new[]{"--print","before_dl:__STREAMS__%(requested_formats)j"});
             if (mode == "mp3") a.AddRange(new[] { "-f", "ba/b", "-x", "--audio-format", "mp3", "--audio-quality", "0" });
             else if (mode == "audio") a.AddRange(new[] { "-f", "ba/b", "-x" });

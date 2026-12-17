@@ -42,7 +42,7 @@ const definitions={
 function galleryInfo(site,p,id,ua){
     const d=definitions[site],cdns=networks[site],assets=[],formats=[];
     if(!id||!d.keys(p).includes(id))throw Error('图集与当前作品不匹配。');
-    let title=p.title||p.desc;
+    let title=p.title||p.desc,uploader='',upload_date='';
     if(site==='bilibili'){
         const modules=p.modules||{}, body=modules.module_dynamic||modules.module_content||{};
         const paragraphs=p.paragraphs||body.paragraphs||(Array.isArray(modules)?
@@ -55,6 +55,9 @@ function galleryInfo(site,p,id,ua){
             asset(assets,i+1,'live_video',[pic.live_url,pic.live?.url,pic.video?.url,pic.live?.play_url],cdns);
         }
         title=title||body.major?.opus?.title||body.desc?.text;
+        const authorMod=Array.isArray(modules)?modules.find(m=>m.module_author)?.module_author:modules.module_author;
+        uploader=authorMod?.name||p.author?.name||'';
+        upload_date=authorMod?.pub_ts||p.publish_time||p.ctime||'';
     }else if(site==='twitter'){
         const tweet=p.legacy||p;
         for(const [i,pic] of (tweet.extended_entities?.media||[]).entries()){
@@ -80,11 +83,16 @@ function galleryInfo(site,p,id,ua){
             u.searchParams.set('name','orig');asset(assets,i+1,'image',u.href,cdns);
         }
         title=p.note_tweet?.note_tweet_results?.result?.text||tweet.full_text||title;
+        const user=p.core?.user_results?.result||{};
+        uploader=user.core?.name||user.legacy?.name||user.core?.screen_name||user.legacy?.screen_name||p.user?.name||'';
+        upload_date=tweet.created_at||'';
     }else if(site==='tiktok'){
         const photos=(p.imagePost||p.image_post_info).images||[];
         photos.forEach((img,i)=>asset(assets,i+1,'image',[img.imageURL?.urlList,img.displayImage?.urlList,img.display_image?.url_list,img.owner_watermark_image?.url_list],cdns));
         const music=firstUrl([p.music?.playUrl,p.music?.play_url?.url_list],cdns,true);
         if(music)formats.push({url:music,format_id:'music',ext:'m4a',vcodec:'none'});
+        uploader=p.author?.nickname||p.author?.uniqueId||'';
+        upload_date=p.createTime||p.create_time||'';
     }else{
         const children=p.carousel_media||p.edge_sidecar_to_children?.edges?.map(e=>e.node)||[p];
         const singleVideo=children.length===1 && (children[0].video_versions?.length || children[0].video_url);
@@ -109,10 +117,12 @@ function galleryInfo(site,p,id,ua){
             }
         }
         title=p.caption?.text||p.edge_media_to_caption?.edges?.[0]?.node?.text||title;
+        uploader=p.user?.full_name||p.user?.username||p.owner?.full_name||p.owner?.username||'';
+        upload_date=p.taken_at||p.taken_at_timestamp||'';
     }
     const referer='https://'+d.sites[0]+'/';
     const work={bilibili:'opus/',twitter:'i/status/',instagram:'p/',tiktok:'@_/photo/'}[site];
-    return info(site,id,title,ua,referer+work+id,formats,assets,referer);
+    return info(site,id,title,ua,referer+work+id,formats,assets,referer,{uploader,upload_date});
 }
 function adapterFor(url){
     const entry=Object.entries(definitions).find(([,d])=>owns(url,d.sites));

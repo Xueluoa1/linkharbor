@@ -1,7 +1,7 @@
 'use strict';
 const {domainMatches,safeMedia,cli}=require('./browser-media.cjs');
 const sites=['douyin.com','iesdouyin.com'];
-const {asset,networks}=require('./media-assets.cjs');
+const {asset,networks,uploadDate}=require('./media-assets.cjs');
 const cdns=networks.douyin;
 function owns(raw){try{const u=new URL(raw);return ['https:','http:'].includes(u.protocol)&&domainMatches(u.hostname,sites)&&!u.username&&!u.password;}catch{return false;}}
 function id(raw){
@@ -65,7 +65,7 @@ function downloadInfo(work,target,userAgent){
     }
     if(!formats.length&&!assets.length)throw Error('该作品未提供可用的视频或音频流。');
     formats.sort((a,b)=>(a.height||0)-(b.height||0)||(a.tbr||0)-(b.tbr||0));
-    return {id:target,title:work.desc||('抖音作品 '+target),uploader:work.author?.nickname,duration:video.duration/1000||undefined,
+    return {id:target,title:work.desc||('抖音作品 '+target),uploader:work.author?.nickname,upload_date:uploadDate(work.create_time||work.createTime)||undefined,duration:video.duration/1000||undefined,
         webpage_url:'https://www.douyin.com/'+(assets.length?'note/':'video/')+target,extractor:'douyin',extractor_key:'Douyin',formats,_linkharbor_assets:assets,
         http_headers:{Referer:'https://www.douyin.com/','User-Agent':userAgent}};
 }

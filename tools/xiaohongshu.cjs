@@ -1,7 +1,7 @@
 'use strict';
 const {domainMatches,safeMedia,cli}=require('./browser-media.cjs');
 const {probeMedia}=require('./asset-transfer.cjs');
-const {asset,networks}=require('./media-assets.cjs');
+const {asset,networks,uploadDate}=require('./media-assets.cjs');
 const sites=['xiaohongshu.com','xhslink.com'], cdns=networks.xiaohongshu;
 function owns(raw){try{const u=new URL(raw);return ['http:','https:'].includes(u.protocol)&&domainMatches(u.hostname,sites)&&!u.username&&!u.password;}catch{return false;}}
 function normalize(raw){if(!owns(raw))throw Error('请输入有效的小红书分享链接。');return raw;}
@@ -45,6 +45,7 @@ function noteInfo(note,target,userAgent,elementSrc){
     }else if(!formats.length)add([elementSrc],'html5',{});
     if(!formats.length&&!assets.length)throw Error('此笔记未提供可用的视频或原图。');
     return {id:target,title:note.title||note.desc||('小红书笔记 '+target),uploader:note.user?.nickname,
+        upload_date:uploadDate(note.time||note.lastUpdateTime||note.last_update_time)||undefined,
         extractor:'xiaohongshu',extractor_key:'Xiaohongshu',webpage_url:'https://www.xiaohongshu.com/explore/'+target,formats,
         _linkharbor_assets:assets,http_headers:{Referer:'https://www.xiaohongshu.com/','User-Agent':userAgent}};
 }

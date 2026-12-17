@@ -3,7 +3,7 @@ const fs = require('node:fs');
 const {setTimeout: delay} = require('node:timers/promises');
 const {withProfile, withBrowser, configurePage, importedCookies, cookieJar, domainMatches} = require('./browser-media.cjs');
 const {downloadInfo} = require('./douyin.cjs');
-const {findObjects} = require('./media-assets.cjs');
+const {findObjects, formatDate} = require('./media-assets.cjs');
 
 const sites = {
     twitter: {domains:['x.com','twitter.com'],profile:/^\/[a-zA-Z0-9_]{1,15}(?:\/(?:media|with_replies|highlights))?\/?$/i,work:/^\/[\w]+\/status\/(\d+)/,api:/\/graphql\/[^/]+\/(?:UserTweets|UserMedia|UserTweetsAndReplies|UserOriginalsTimeline|UserVideoTimeline|UserHighlightsTweets)\/?$/i},
@@ -83,7 +83,7 @@ function feedTitles(site,data) {
 }
 function work(site,record,ua) {
     if(!record||typeof record!=='object')return null;
-    let id,title,url,duration=0,kind='video',preResolvedInfoJson;
+    let id,title,url,duration=0,kind='video',preResolvedInfoJson,publishDate='';
     switch(site) {
     case 'douyin':
         id=record.aweme_id||record.awemeId;
@@ -92,6 +92,7 @@ function work(site,record,ua) {
         kind=record.images?.length?'gallery':'video';
         url='https://www.douyin.com/'+(kind==='gallery'?'note/':'video/')+id;
         duration=seconds(record.video?.duration)/1000;
+        publishDate=formatDate(record.create_time||record.createTime);
         try {preResolvedInfoJson=JSON.stringify(downloadInfo(record,String(id),ua));}catch{/* List entries can omit playable streams. */}
         break;
     case 'xiaohongshu': {
@@ -101,6 +102,7 @@ function work(site,record,ua) {
         title=workTitle(id,note.display_title,note.displayTitle,note.title,record.display_title,record.displayTitle,
             record.title,note.desc,record.desc);
         kind=note.type==='video'?'video':'gallery';
+        publishDate=formatDate(note.time||note.lastUpdateTime||record.time);
         const token=record.xsec_token||record.xsecToken||note.xsec_token||note.xsecToken;
         url='https://www.xiaohongshu.com/explore/'+id+(token?'?xsec_token='+encodeURIComponent(token)+'&xsec_source=pc_user':'');
         break;
@@ -111,7 +113,8 @@ function work(site,record,ua) {
         title=workTitle(id,photo.title,photo.caption,record.title,record.caption,photo.description,record.description);
         if(!id)return null;
         kind=(photo.atlas||photo.imageList?.length)?'gallery':'video';
-        duration=seconds(photo.duration)/1000;url='https://www.kuaishou.com/short-video/'+id;break;
+        duration=seconds(photo.duration)/1000;publishDate=formatDate(photo.timestamp||photo.createTime);
+        url='https://www.kuaishou.com/short-video/'+id;break;
     }
     case 'weibo':
         record=record.mblog||record;
@@ -121,9 +124,11 @@ function work(site,record,ua) {
         title=workTitle(id,record.status_title,record.text_raw,weiboText(record.text),record.page_info?.media_info?.video_title,
             record.page_info?.page_title,record.title?.text,record.title);
         duration=seconds(record.page_info?.media_info?.duration);
+        publishDate=formatDate(record.created_at);
         url='https://weibo.com/detail/'+id;break;
     case 'bilibili':
         id=record.bvid;title=record.title;duration=seconds(record.length||record.duration);
+        publishDate=formatDate(record.created||record.pubdate||record.ctime);
         url='https://www.bilibili.com/video/'+id;break;
     case 'twitter': {
         const legacy=record.legacy||{};
@@ -136,6 +141,7 @@ function work(site,record,ua) {
         const video=media.find(m=>m.type==='video'||m.type==='animated_gif'||m.video_info);
         kind=video?'video':'gallery';
         duration=video?seconds(video.video_info?.duration_millis)/1000:0;
+        publishDate=formatDate(legacy.created_at);
         const rawText=record.note_tweet?.note_tweet_results?.result?.text||legacy.full_text||'';
         const cleaned=rawText.replace(/https?:\/\/t\.co\/\w+/g,' ').trim();
         title=workTitle(id,cleaned);
@@ -144,7 +150,7 @@ function work(site,record,ua) {
     }
     }
     if(!id || !/^[\w-]+$/.test(String(id)) || !cleanUrl(url))return null;
-    return {id:String(id),title:workTitle(id,title)||'作品 '+id,url,kind,duration:kind==='gallery'?0:duration,preResolvedInfoJson};
+    return {id:String(id),title:workTitle(id,title)||'作品 '+id,url,kind,duration:kind==='gallery'?0:duration,publishDate,preResolvedInfoJson};
 }
 function extract(site,data,ua,profileHandle='') {
     const d=data?.data||data||{};
@@ -212,6 +218,7 @@ function merge(items,row,limit,authoritative=false) {
         previous.kind='gallery';
     }
     if(!previous.duration)previous.duration=row.duration;
+    if(!previous.publishDate && row.publishDate)previous.publishDate=row.publishDate;
     if(!previous.preResolvedInfoJson && row.preResolvedInfoJson)previous.preResolvedInfoJson=row.preResolvedInfoJson;
     if(!new URL(previous.url).searchParams.has('xsec_token') && new URL(row.url).searchParams.has('xsec_token'))previous.url=row.url;
 }

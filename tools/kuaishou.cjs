@@ -37,7 +37,8 @@ function photoInfo(p,id,ua){
         const music=p.music||p.soundTrack||{};
         add([music.audioUrls,music.url,music.playUrl,music.play_url?.url_list,p.musicUrl],'music',{ext:'m4a',vcodec:'none'});
     }
-    return info('kuaishou',id,p.caption||p.title,ua,'https://www.kuaishou.com/short-video/'+id,formats,assets,'https://www.kuaishou.com/');
+    return info('kuaishou',id,p.caption||p.title,ua,'https://www.kuaishou.com/short-video/'+id,formats,assets,'https://www.kuaishou.com/',
+        {uploader:p.author?.name||p.user?.name||p.userName,upload_date:p.timestamp||p.createTime});
 }
 const adapter=stateAdapter({domain:['kuaishou.com','chenzhongtech.com'],sites:['kuaishou.com','chenzhongtech.com'],
     short:url=>{const u=new URL(url);return u.hostname==='v.kuaishou.com'||u.pathname.startsWith('/f/');},

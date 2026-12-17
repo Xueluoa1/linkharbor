@@ -1,183 +1,565 @@
 using System;
 using System.Collections.Generic;
 using System.Drawing;
+using System.Drawing.Drawing2D;
 using System.Linq;
+using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 
 namespace LinkHarbor
 {
+    sealed class PillBadge : Control
+    {
+        public Color FillColor = Color.FromArgb(232, 240, 255);
+        public Color TextColor = Theme.Blue;
+        public PillBadge()
+        {
+            DoubleBuffered = true;
+            SetStyle(ControlStyles.SupportsTransparentBackColor | ControlStyles.ResizeRedraw, true);
+            BackColor = Color.Transparent;
+        }
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            if (ClientSize.Width <= 2 || ClientSize.Height <= 2) return;
+            Theme.ConfigureQuality(e.Graphics);
+            var rect = new RectangleF(0.5f, 0.5f, Width - 1.5f, Height - 1.5f);
+            Theme.Fill(e.Graphics, rect, Height / 2f, FillColor);
+            TextRenderer.DrawText(e.Graphics, Text, Font, ClientRectangle, TextColor,
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis);
+        }
+    }
+
     sealed class AuthorDialog : Form
     {
-        internal static readonly int[] Heights={0,2160,1440,1080,720,480};
-        readonly List<AuthorWorkItem> items=new List<AuthorWorkItem>();
-        readonly Dictionary<string,AuthorWorkItem> known=new Dictionary<string,AuthorWorkItem>(StringComparer.Ordinal);
-        readonly HashSet<string> selected=new HashSet<string>(StringComparer.Ordinal);
-        readonly TextBox search=new TextBox();
-        readonly ChoiceBox filter=new ChoiceBox(),mode=new ChoiceBox(),quality=new ChoiceBox(),codec=new ChoiceBox();
-        readonly DataGridView grid=new DataGridView();
-        readonly Label heading=new Label(),count=new Label(),notice=new Label(),searchLabel=new Label();
-        readonly Label[] formatLabels={new Label(),new Label(),new Label()};
-        readonly CheckBox subfolder=new CheckBox();
-        readonly SoftButton more=new SoftButton(),all=new SoftButton(),invert=new SoftButton(),clear=new SoftButton(),start=new SoftButton(),cancel=new SoftButton();
-        readonly Func<int,CancellationToken,Task<AuthorCatalog>> fetchMore;
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, string lParam);
+
+        internal static readonly int[] Heights = { 0, 2160, 1440, 1080, 720, 480 };
+        readonly List<AuthorWorkItem> items = new List<AuthorWorkItem>();
+        readonly Dictionary<string, AuthorWorkItem> known = new Dictionary<string, AuthorWorkItem>(StringComparer.Ordinal);
+        readonly HashSet<string> selected = new HashSet<string>(StringComparer.Ordinal);
+
+        readonly Label heading = new Label(), count = new Label(), notice = new Label(), emptyHint = new Label();
+        readonly PillBadge platformBadge = new PillBadge();
+        readonly Card toolbarCard = new Card { Radius = 18, FillColor = Color.White };
+        readonly Card searchFrame = new Card { Radius = 12, FillColor = Color.FromArgb(247, 250, 252), InteractiveBorder = true };
+        readonly TextBox search = new TextBox();
+        readonly SoftButton clearSearch = new SoftButton { Text = "清除" };
+        readonly ChoiceBox filter = new ChoiceBox(), mode = new ChoiceBox(), quality = new ChoiceBox(), codec = new ChoiceBox();
+        readonly Card listCard = new Card { Radius = 20, FillColor = Color.White };
+        readonly DataGridView grid = new DataGridView();
+        readonly Panel listDivider = new Panel { BackColor = Theme.Border };
+        readonly SoftButton more = new SoftButton(), all = new SoftButton(), invert = new SoftButton(), clear = new SoftButton(), start = new SoftButton(), cancel = new SoftButton();
+        readonly CheckBox subfolder = new CheckBox();
+        readonly Card actionCard = new Card { Radius = 20, FillColor = Color.White };
+        readonly Label[] formatLabels = { new Label(), new Label(), new Label() };
+
+        readonly Func<int, CancellationToken, Task<AuthorCatalog>> fetchMore;
         readonly CancellationTokenSource lifetime;
         readonly float scale;
-        int limit=120;
-        bool loading,hasMore;
+        readonly Font smallFont, boldFont;
+        int limit = 120;
+        bool loading, hasMore;
 
-        public AuthorDialog(AuthorCatalog catalog,ChoiceBox mainMode,ChoiceBox mainCodec,int height,float dpiScale,
-            Font font,Font titleFont,Func<int,CancellationToken,Task<AuthorCatalog>> fetch,CancellationToken token)
+        protected override CreateParams CreateParams
         {
-            Text="拾链 · 选择作者作品";Font=font;BackColor=Theme.Surface;ForeColor=Theme.Ink;
-            scale=dpiScale;fetchMore=fetch;lifetime=CancellationTokenSource.CreateLinkedTokenSource(token);
-            AutoScaleMode=AutoScaleMode.None;StartPosition=FormStartPosition.CenterParent;
-            ClientSize=new Size(S(940),S(620));MinimumSize=SizeFromClientSize(new Size(S(780),S(500)));
-            heading.Font=titleFont;heading.Text=(String.IsNullOrWhiteSpace(catalog.AuthorName)?"作者":catalog.AuthorName)+" · "+catalog.Platform;
-            heading.AutoEllipsis=true;count.TextAlign=ContentAlignment.MiddleRight;notice.ForeColor=Theme.Muted;notice.AutoEllipsis=true;
-            searchLabel.Text="搜索标题";searchLabel.TextAlign=ContentAlignment.MiddleLeft;search.AccessibleName="搜索作品标题";
-            filter.Items.AddRange(new object[]{"全部类型","视频","图文","Shorts"});filter.SelectedIndex=0;filter.AccessibleName="作品类型";
-            mode.Items.AddRange(mainMode.Items);codec.Items.AddRange(mainCodec.Items);
-            foreach(int h in Heights)quality.Items.Add(new Quality{Label=h==0?"最佳可用画质":"最高 "+h+"p",Height=h});
-            mode.SelectedIndex=mainMode.SelectedIndex;codec.SelectedIndex=mainCodec.SelectedIndex;quality.SelectedIndex=Math.Max(0,Array.IndexOf(Heights,height));
-            var choices=new[]{mode,quality,codec};
-            var labels=new[]{"下载内容","最高画质","视频编码"};
-            for(int i=0;i<labels.Length;i++){formatLabels[i].Text=labels[i];formatLabels[i].ForeColor=Theme.Muted;choices[i].AccessibleName=labels[i];}
-            more.Text="加载更多";all.Text="全选当前可见";invert.Text="反选";clear.Text="清空选择";
-            subfolder.Text="按作者名新建子文件夹";subfolder.Checked=true;
-            start.Primary=true;cancel.Text="取消";cancel.DialogResult=DialogResult.Cancel;CancelButton=cancel;
-            grid.ReadOnly=true;grid.AllowUserToAddRows=false;grid.AllowUserToDeleteRows=false;grid.AllowUserToResizeRows=false;
-            grid.RowHeadersVisible=false;grid.MultiSelect=false;grid.SelectionMode=DataGridViewSelectionMode.FullRowSelect;
-            grid.AutoGenerateColumns=false;grid.BackgroundColor=Color.White;grid.GridColor=Theme.Border;grid.BorderStyle=BorderStyle.None;
-            grid.CellBorderStyle=DataGridViewCellBorderStyle.SingleHorizontal;grid.EnableHeadersVisualStyles=false;
-            grid.DefaultCellStyle.SelectionBackColor=Color.FromArgb(225,234,255);grid.DefaultCellStyle.SelectionForeColor=Theme.Ink;
-            grid.ColumnHeadersDefaultCellStyle.BackColor=Color.FromArgb(233,239,248);grid.RowTemplate.Height=S(32);
-            grid.Columns.Add(new DataGridViewCheckBoxColumn{HeaderText="勾选",Width=S(46)});
-            grid.Columns.Add(new DataGridViewTextBoxColumn{HeaderText="序号",Width=S(54)});
-            grid.Columns.Add(new DataGridViewTextBoxColumn{HeaderText="作品标题",AutoSizeMode=DataGridViewAutoSizeColumnMode.Fill});
-            grid.Columns.Add(new DataGridViewTextBoxColumn{HeaderText="类型",Width=S(76)});
-            grid.Columns.Add(new DataGridViewTextBoxColumn{HeaderText="时长",Width=S(88)});
-            foreach(DataGridViewColumn column in grid.Columns)column.SortMode=DataGridViewColumnSortMode.NotSortable;
-            Controls.AddRange(new Control[]{heading,count,notice,searchLabel,search,filter,more,grid,all,invert,clear,subfolder,mode,quality,codec,start,cancel});
-            Controls.AddRange(formatLabels);
-            search.TextChanged+=(s,e)=>RenderRows();filter.SelectedIndexChanged+=(s,e)=>RenderRows();
-            grid.CellClick+=(s,e)=>{if(e.RowIndex>=0)Toggle(grid.Rows[e.RowIndex]);};
-            grid.KeyDown+=(s,e)=>{if(e.KeyCode==Keys.Space && grid.CurrentRow!=null){Toggle(grid.CurrentRow);e.SuppressKeyPress=true;}};
-            all.Click+=(s,e)=>ChangeVisible(false);invert.Click+=(s,e)=>ChangeVisible(true);
-            clear.Click+=(s,e)=>{selected.Clear();RenderRows();};
-            start.Click+=(s,e)=>{if(selected.Count>0 && !loading)DialogResult=DialogResult.OK;};
-            more.Click+=async(s,e)=>await LoadMore();
-            mode.SelectedIndexChanged+=(s,e)=>UpdateControls();
-            Resize+=(s,e)=>Arrange();
-            Append(catalog);Arrange();
+            get
+            {
+                var parameters = base.CreateParams;
+                parameters.ExStyle |= 0x02000000; // WS_EX_COMPOSITED
+                return parameters;
+            }
         }
-        int S(int size){return (int)Math.Round(scale*size);}
-        void BoundsOf(Control c,int x,int y,int w,int h){c.SetBounds(S(x),S(y),S(w),S(h));}
+
+        public AuthorDialog(AuthorCatalog catalog, ChoiceBox mainMode, ChoiceBox mainCodec, int height, float dpiScale,
+            Font font, Font titleFont, Func<int, CancellationToken, Task<AuthorCatalog>> fetch, CancellationToken token)
+        {
+            Text = "拾链 · 选择作者作品";
+            Font = font;
+            smallFont = new Font(font.FontFamily, Math.Max(8f, font.Size - 0.5f), FontStyle.Regular);
+            boldFont = new Font(font.FontFamily, font.Size, FontStyle.Bold);
+            BackColor = Theme.Surface;
+            ForeColor = Theme.Ink;
+            scale = dpiScale;
+            fetchMore = fetch;
+            lifetime = CancellationTokenSource.CreateLinkedTokenSource(token);
+            AutoScaleMode = AutoScaleMode.None;
+            StartPosition = FormStartPosition.CenterParent;
+            ClientSize = new Size(S(960), S(640));
+            MinimumSize = SizeFromClientSize(new Size(S(760), S(500)));
+
+            heading.Font = titleFont;
+            heading.Text = String.IsNullOrWhiteSpace(catalog.AuthorName) ? "作者作品" : catalog.AuthorName.Trim();
+            heading.AutoEllipsis = true;
+            heading.TextAlign = ContentAlignment.MiddleLeft;
+            heading.BackColor = Color.Transparent;
+
+            platformBadge.Text = String.IsNullOrWhiteSpace(catalog.Platform) ? "作者主页" : catalog.Platform;
+            platformBadge.Font = new Font(font.FontFamily, Math.Max(8f, font.Size - 0.5f), FontStyle.Bold);
+
+            count.Font = boldFont;
+            count.ForeColor = Theme.Blue;
+            count.TextAlign = ContentAlignment.MiddleRight;
+            count.BackColor = Color.Transparent;
+
+            notice.Font = smallFont;
+            notice.ForeColor = Color.FromArgb(148, 86, 18);
+            notice.BackColor = Color.FromArgb(255, 247, 232);
+            notice.TextAlign = ContentAlignment.MiddleLeft;
+            notice.Padding = new Padding(S(10), 0, S(10), 0);
+            notice.AutoEllipsis = true;
+            notice.Visible = false;
+
+            search.BorderStyle = BorderStyle.None;
+            search.BackColor = searchFrame.FillColor;
+            search.ForeColor = Theme.Ink;
+            search.Font = font;
+            search.AccessibleName = "搜索作品标题";
+            search.HandleCreated += (s, e) => SendMessage(search.Handle, 0x1501, (IntPtr)1, "按标题关键词筛选作品…");
+            searchFrame.Controls.Add(search);
+            clearSearch.Font = smallFont;
+            clearSearch.Visible = false;
+            clearSearch.Click += (s, e) => { search.Clear(); search.Focus(); };
+            searchFrame.Controls.Add(clearSearch);
+            searchFrame.Resize += (s, e) => LayoutSearchBox();
+
+            filter.Font = font;
+            filter.Items.AddRange(new object[] { "全部类型", "视频", "图文", "Shorts" });
+            filter.SelectedIndex = 0;
+            filter.AccessibleName = "作品类型";
+
+            more.Text = "加载更多";
+            more.Font = font;
+
+            toolbarCard.Controls.AddRange(new Control[] { searchFrame, filter, more });
+
+            ConfigureGrid();
+            emptyHint.Text = "没有匹配当前筛选条件的作品";
+            emptyHint.Font = font;
+            emptyHint.ForeColor = Theme.Muted;
+            emptyHint.BackColor = Color.White;
+            emptyHint.TextAlign = ContentAlignment.MiddleCenter;
+            emptyHint.Visible = false;
+
+            all.Text = "全选当前可见"; all.Font = smallFont;
+            invert.Text = "反选"; invert.Font = smallFont;
+            clear.Text = "清空选择"; clear.Font = smallFont;
+            subfolder.Text = "按作者名新建子文件夹";
+            subfolder.Font = font;
+            subfolder.ForeColor = Theme.Ink;
+            subfolder.BackColor = Color.Transparent;
+            subfolder.Checked = true;
+            subfolder.AutoSize = false;
+            subfolder.TextAlign = ContentAlignment.MiddleLeft;
+
+            listCard.Controls.AddRange(new Control[] { grid, emptyHint, listDivider, all, invert, clear, subfolder });
+
+            mode.Font = font; quality.Font = font; codec.Font = font;
+            mode.Items.AddRange(mainMode.Items);
+            codec.Items.AddRange(mainCodec.Items);
+            foreach (int h in Heights) quality.Items.Add(new Quality { Label = h == 0 ? "最佳可用画质" : "最高 " + h + "p", Height = h });
+            mode.SelectedIndex = Math.Max(0, mainMode.SelectedIndex);
+            codec.SelectedIndex = Math.Max(0, mainCodec.SelectedIndex);
+            quality.SelectedIndex = Math.Max(0, Array.IndexOf(Heights, height));
+
+            var choices = new[] { mode, quality, codec };
+            var labels = new[] { "下载内容", "最高画质", "视频编码" };
+            for (int i = 0; i < labels.Length; i++)
+            {
+                formatLabels[i].Text = labels[i];
+                formatLabels[i].Font = smallFont;
+                formatLabels[i].ForeColor = Theme.Muted;
+                formatLabels[i].BackColor = Color.Transparent;
+                formatLabels[i].TextAlign = ContentAlignment.BottomLeft;
+                choices[i].AccessibleName = labels[i];
+            }
+
+            cancel.Text = "取消";
+            cancel.Font = font;
+            cancel.DialogResult = DialogResult.Cancel;
+            CancelButton = cancel;
+
+            start.Primary = true;
+            start.Symbol = "download";
+            start.Font = boldFont;
+
+            actionCard.Controls.AddRange(formatLabels);
+            actionCard.Controls.AddRange(new Control[] { mode, quality, codec, cancel, start });
+
+            Controls.AddRange(new Control[] { heading, platformBadge, count, notice, toolbarCard, listCard, actionCard });
+
+            search.TextChanged += (s, e) => { clearSearch.Visible = search.TextLength > 0; LayoutSearchBox(); RenderRows(); };
+            filter.SelectedIndexChanged += (s, e) => RenderRows();
+            grid.CellClick += (s, e) => { if (e.RowIndex >= 0) Toggle(grid.Rows[e.RowIndex]); };
+            grid.KeyDown += (s, e) => { if (e.KeyCode == Keys.Space && grid.CurrentRow != null) { Toggle(grid.CurrentRow); e.SuppressKeyPress = true; } };
+            all.Click += (s, e) => ChangeVisible(false);
+            invert.Click += (s, e) => ChangeVisible(true);
+            clear.Click += (s, e) => { selected.Clear(); RenderRows(); };
+            start.Click += (s, e) => { if (selected.Count > 0 && !loading) DialogResult = DialogResult.OK; };
+            more.Click += async (s, e) => await LoadMore();
+            mode.SelectedIndexChanged += (s, e) => UpdateControls();
+            Resize += (s, e) => Arrange();
+            Load += (s, e) => FitToWorkingArea();
+
+            Append(catalog);
+            Arrange();
+        }
+
+        void ConfigureGrid()
+        {
+            typeof(DataGridView).InvokeMember("DoubleBuffered",
+                BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.SetProperty,
+                null, grid, new object[] { true });
+            grid.ReadOnly = true;
+            grid.AllowUserToAddRows = false;
+            grid.AllowUserToDeleteRows = false;
+            grid.AllowUserToResizeRows = false;
+            grid.AllowUserToResizeColumns = false;
+            grid.RowHeadersVisible = false;
+            grid.MultiSelect = false;
+            grid.SelectionMode = DataGridViewSelectionMode.FullRowSelect;
+            grid.AutoGenerateColumns = false;
+            grid.BackgroundColor = Color.White;
+            grid.GridColor = Color.FromArgb(236, 241, 246);
+            grid.BorderStyle = BorderStyle.None;
+            grid.CellBorderStyle = DataGridViewCellBorderStyle.SingleHorizontal;
+            grid.ColumnHeadersBorderStyle = DataGridViewHeaderBorderStyle.None;
+            grid.EnableHeadersVisualStyles = false;
+            grid.Font = Font;
+            grid.ColumnHeadersDefaultCellStyle = new DataGridViewCellStyle
+            {
+                BackColor = Color.FromArgb(238, 243, 250),
+                ForeColor = Theme.Ink,
+                Font = boldFont,
+                SelectionBackColor = Color.FromArgb(238, 243, 250),
+                SelectionForeColor = Theme.Ink,
+                Padding = new Padding(S(6), 0, S(6), 0),
+                Alignment = DataGridViewContentAlignment.MiddleLeft
+            };
+            grid.DefaultCellStyle = new DataGridViewCellStyle
+            {
+                BackColor = Color.White,
+                ForeColor = Theme.Ink,
+                SelectionBackColor = Color.FromArgb(232, 240, 255),
+                SelectionForeColor = Theme.Ink,
+                Padding = new Padding(S(6), 0, S(6), 0)
+            };
+            grid.AlternatingRowsDefaultCellStyle = new DataGridViewCellStyle
+            {
+                BackColor = Color.FromArgb(250, 252, 254),
+                ForeColor = Theme.Ink,
+                SelectionBackColor = Color.FromArgb(232, 240, 255),
+                SelectionForeColor = Theme.Ink,
+                Padding = new Padding(S(6), 0, S(6), 0)
+            };
+            grid.ColumnHeadersHeightSizeMode = DataGridViewColumnHeadersHeightSizeMode.DisableResizing;
+            grid.ColumnHeadersHeight = S(38);
+            grid.RowTemplate.Height = S(38);
+
+            var checkCol = new DataGridViewCheckBoxColumn { HeaderText = "选", Width = S(44) };
+            checkCol.HeaderCell.Style.Alignment = DataGridViewContentAlignment.MiddleCenter;
+            checkCol.DefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleCenter;
+
+            var numCol = new DataGridViewTextBoxColumn { HeaderText = "序号", Width = S(56) };
+            numCol.HeaderCell.Style.Alignment = DataGridViewContentAlignment.MiddleCenter;
+            numCol.DefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleCenter;
+            numCol.DefaultCellStyle.ForeColor = Theme.Muted;
+
+            var titleCol = new DataGridViewTextBoxColumn { HeaderText = "作品标题", AutoSizeMode = DataGridViewAutoSizeColumnMode.Fill };
+            titleCol.DefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleLeft;
+
+            var kindCol = new DataGridViewTextBoxColumn { HeaderText = "类型", Width = S(74) };
+            kindCol.HeaderCell.Style.Alignment = DataGridViewContentAlignment.MiddleCenter;
+            kindCol.DefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleCenter;
+
+            var dateCol = new DataGridViewTextBoxColumn { HeaderText = "发布日期", Width = S(98) };
+            dateCol.HeaderCell.Style.Alignment = DataGridViewContentAlignment.MiddleCenter;
+            dateCol.DefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleCenter;
+            dateCol.DefaultCellStyle.ForeColor = Theme.Muted;
+
+            var durCol = new DataGridViewTextBoxColumn { HeaderText = "时长", Width = S(86) };
+            durCol.HeaderCell.Style.Alignment = DataGridViewContentAlignment.MiddleCenter;
+            durCol.DefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleCenter;
+            durCol.DefaultCellStyle.ForeColor = Theme.Muted;
+
+            grid.Columns.AddRange(new DataGridViewColumn[] { checkCol, numCol, titleCol, kindCol, dateCol, durCol });
+            foreach (DataGridViewColumn column in grid.Columns) column.SortMode = DataGridViewColumnSortMode.NotSortable;
+        }
+
+        void FitToWorkingArea()
+        {
+            var area = Screen.FromControl(Owner ?? (Control)this).WorkingArea;
+            int w = Math.Min(Width, area.Width - S(24));
+            int h = Math.Min(Height, area.Height - S(24));
+            if (w != Width || h != Height) Size = new Size(Math.Max(MinimumSize.Width, w), Math.Max(MinimumSize.Height, h));
+            Arrange();
+        }
+
+        void LayoutSearchBox()
+        {
+            int padX = S(12);
+            int clearW = clearSearch.Visible ? S(50) : 0;
+            int clearGap = clearSearch.Visible ? S(6) : 0;
+            int textH = Math.Max(search.PreferredHeight, S(20));
+            int y = Math.Max(2, (searchFrame.ClientSize.Height - textH) / 2);
+            search.SetBounds(padX, y, Math.Max(20, searchFrame.ClientSize.Width - padX * 2 - clearW - clearGap), textH);
+            if (clearSearch.Visible)
+                clearSearch.SetBounds(searchFrame.ClientSize.Width - clearW - S(6), (searchFrame.ClientSize.Height - S(26)) / 2, clearW, S(26));
+        }
+
+        int S(int size) { return (int)Math.Round(scale * size); }
+        void BoundsOf(Control c, int x, int y, int w, int h) { c.SetBounds(S(x), S(y), Math.Max(0, S(w)), Math.Max(0, S(h))); }
+
         void Arrange()
         {
-            int w=(int)(ClientSize.Width/scale),h=(int)(ClientSize.Height/scale),margin=22;
-            BoundsOf(heading,margin,15,w-260,38);BoundsOf(count,w-230,17,208,32);
-            BoundsOf(notice,margin,56,w-44,26);BoundsOf(searchLabel,margin,89,72,34);
-            BoundsOf(search,98,94,w-410,32);BoundsOf(filter,w-296,86,148,36);BoundsOf(more,w-136,86,114,36);
-            BoundsOf(grid,margin,134,w-44,h-322);
-            BoundsOf(all,margin,h-178,130,34);BoundsOf(invert,160,h-178,82,34);BoundsOf(clear,250,h-178,105,34);
-            BoundsOf(subfolder,w-220,h-177,198,34);
-            int width=(w-68)/3;
-            var choices=new[]{mode,quality,codec};
-            for(int i=0;i<3;i++){
-                int x=margin+i*(width+12);
-                BoundsOf(formatLabels[i],x,h-131,width,21);BoundsOf(choices[i],x,h-108,width,38);
+            if (ClientSize.Width <= 0 || ClientSize.Height <= 0) return;
+            int w = (int)(ClientSize.Width / scale), h = (int)(ClientSize.Height / scale);
+            int margin = 20, innerW = w - margin * 2;
+
+            // 顶栏：作者标题 + 平台胶囊 + 右侧计数
+            int countW = Math.Max(185, (int)Math.Ceiling(TextRenderer.MeasureText(count.Text.Length > 0 ? count.Text : "已选 999 / 共 999 个作品", count.Font).Width / scale) + 12);
+            int badgeW = Math.Max(64, (int)Math.Ceiling(TextRenderer.MeasureText(platformBadge.Text, platformBadge.Font).Width / scale) + 22);
+            int titleMaxW = Math.Max(120, innerW - badgeW - countW - 22);
+            int titleNaturalW = (int)Math.Ceiling(TextRenderer.MeasureText(heading.Text, heading.Font).Width / scale) + 8;
+            int titleW = Math.Min(titleMaxW, Math.Max(100, titleNaturalW));
+            BoundsOf(heading, margin, 14, titleW, 36);
+            BoundsOf(platformBadge, margin + titleW + 8, 20, badgeW, 24);
+            BoundsOf(count, w - margin - countW, 16, countW, 32);
+
+            int y = 56;
+            bool showNotice = !String.IsNullOrWhiteSpace(notice.Text);
+            notice.Visible = showNotice;
+            if (showNotice)
+            {
+                BoundsOf(notice, margin, y, innerW, 28);
+                y += 36;
             }
-            BoundsOf(cancel,w-300,h-54,94,38);BoundsOf(start,w-194,h-54,172,38);
+
+            // 工具栏卡片：搜索框 + 类型筛选 + 动态加载更多
+            int toolbarH = 56;
+            BoundsOf(toolbarCard, margin, y, innerW, toolbarH);
+            int tbW = innerW;
+            int moreW = more.Visible ? 108 : 0;
+            int moreGap = more.Visible ? 10 : 0;
+            int filterW = 136;
+            int searchW = Math.Max(160, tbW - 28 - filterW - 10 - moreW - moreGap);
+            BoundsOf(searchFrame, 14, 10, searchW, 36);
+            BoundsOf(filter, 14 + searchW + 10, 10, filterW, 36);
+            if (more.Visible) BoundsOf(more, tbW - 14 - moreW, 10, moreW, 36);
+            y += toolbarH + 12;
+
+            // 底部下载操作卡片
+            int actionH = 114;
+            int actionTop = h - margin - actionH;
+            BoundsOf(actionCard, margin, actionTop, innerW, actionH);
+
+            // 中部作品列表卡片
+            int listH = Math.Max(150, actionTop - y - 12);
+            BoundsOf(listCard, margin, y, innerW, listH);
+
+            int barH = 50;
+            int gridH = Math.Max(80, listH - barH - 18);
+            BoundsOf(grid, 14, 12, innerW - 28, gridH);
+            BoundsOf(emptyHint, 14, 12 + 38, innerW - 28, Math.Max(40, gridH - 38));
+            BoundsOf(listDivider, 14, listH - barH - 2, innerW - 28, 1);
+
+            int barY = listH - barH + 8;
+            int allW = Math.Max(108, (int)Math.Ceiling(TextRenderer.MeasureText(all.Text, all.Font).Width / scale) + 24);
+            int invW = Math.Max(66, (int)Math.Ceiling(TextRenderer.MeasureText(invert.Text, invert.Font).Width / scale) + 24);
+            int clrW = Math.Max(86, (int)Math.Ceiling(TextRenderer.MeasureText(clear.Text, clear.Font).Width / scale) + 24);
+            BoundsOf(all, 14, barY, allW, 32);
+            BoundsOf(invert, 14 + allW + 8, barY, invW, 32);
+            BoundsOf(clear, 14 + allW + invW + 16, barY, clrW, 32);
+
+            int subPrefW = (int)Math.Ceiling(subfolder.GetPreferredSize(Size.Empty).Width / scale) + 12;
+            int subMaxW = Math.Max(120, innerW - 28 - (allW + invW + clrW + 24));
+            int subW = Math.Min(subMaxW, subPrefW);
+            BoundsOf(subfolder, innerW - 14 - subW, barY + 1, subW, 30);
+
+            // 底部操作卡片内部：左侧 3 个格式下拉框，右侧 取消 + 开始下载
+            int startW = Math.Max(168, (int)Math.Ceiling(TextRenderer.MeasureText(start.Text.Length > 0 ? start.Text : "开始下载（999 项）", start.Font).Width / scale) + 54);
+            int cancelW = 84;
+            int rightGroupW = cancelW + 10 + startW;
+            int leftGroupW = innerW - 28 - rightGroupW - 18;
+            bool stacked = leftGroupW < 390;
+
+            var choices = new[] { mode, quality, codec };
+            if (!stacked)
+            {
+                int colW = (leftGroupW - 20) / 3;
+                for (int i = 0; i < 3; i++)
+                {
+                    int cx = 14 + i * (colW + 10);
+                    BoundsOf(formatLabels[i], cx + 2, 16, colW - 4, 20);
+                    BoundsOf(choices[i], cx, 40, colW, 38);
+                }
+                BoundsOf(cancel, innerW - 14 - startW - 10 - cancelW, 40, cancelW, 38);
+                BoundsOf(start, innerW - 14 - startW, 40, startW, 38);
+            }
+            else
+            {
+                int colW = (innerW - 48) / 3;
+                for (int i = 0; i < 3; i++)
+                {
+                    int cx = 14 + i * (colW + 10);
+                    BoundsOf(formatLabels[i], cx + 2, 8, colW - 4, 18);
+                    BoundsOf(choices[i], cx, 28, colW, 34);
+                }
+                BoundsOf(cancel, innerW - 14 - startW - 10 - cancelW, 69, cancelW, 36);
+                BoundsOf(start, innerW - 14 - startW, 69, startW, 36);
+            }
+            LayoutSearchBox();
         }
-        internal List<AuthorWorkItem> SelectedWorks {get{return items.Where(i=>selected.Contains(i.Key)).ToList();}}
-        internal int ModeIndex {get{return mode.SelectedIndex;}}
-        internal int CodecIndex {get{return codec.SelectedIndex;}}
-        internal int HeightLimit {get{return Heights[quality.SelectedIndex];}}
-        internal bool UseSubfolder {get{return subfolder.Checked;}}
-        static string KindText(string kind){return kind=="short"?"Shorts":kind=="gallery"?"图文":"视频";}
+
+        internal List<AuthorWorkItem> SelectedWorks { get { return items.Where(i => selected.Contains(i.Key)).ToList(); } }
+        internal int ModeIndex { get { return mode.SelectedIndex; } }
+        internal int CodecIndex { get { return codec.SelectedIndex; } }
+        internal int HeightLimit { get { return Heights[quality.SelectedIndex]; } }
+        internal bool UseSubfolder { get { return subfolder.Checked; } }
+        static string KindText(string kind) { return kind == "short" ? "Shorts" : kind == "gallery" ? "图文" : "视频"; }
+
         void Append(AuthorCatalog catalog)
         {
-            foreach(var item in catalog.Items)
+            foreach (var item in catalog.Items)
             {
                 AuthorWorkItem existing;
-                if(known.TryGetValue(item.Key,out existing)){existing.FillMissingTitle(item);continue;}
-                item.Index=items.Count+1;known.Add(item.Key,item);items.Add(item);selected.Add(item.Key);
+                if (known.TryGetValue(item.Key, out existing)) { existing.FillMissingTitle(item); continue; }
+                item.Index = items.Count + 1;
+                known.Add(item.Key, item);
+                items.Add(item);
+                selected.Add(item.Key);
             }
-            hasMore=catalog.Truncated && limit<600;notice.Text=catalog.Notice??"";
-            if(catalog.Truncated && limit>=600 && notice.Text.Length==0)notice.Text="本次最多显示 600 个作品。";
+            hasMore = catalog.Truncated && limit < 600;
+            notice.Text = catalog.Notice ?? "";
+            if (catalog.Truncated && limit >= 600 && notice.Text.Length == 0) notice.Text = "本次最多显示 600 个作品。";
             RenderRows();
         }
+
         void RenderRows()
         {
-            grid.Rows.Clear();
-            foreach(var item in items){
-                if((filter.SelectedIndex>0 && KindText(item.Kind)!=(string)filter.SelectedItem) ||
-                    item.Title.IndexOf(search.Text.Trim(),StringComparison.CurrentCultureIgnoreCase)<0)continue;
-                int row=grid.Rows.Add(selected.Contains(item.Key),item.Index,item.Title,KindText(item.Kind),MediaInfo.FormatDuration(item.Duration));
-                grid.Rows[row].Tag=item;
+            grid.SuspendLayout();
+            try
+            {
+                grid.Rows.Clear();
+                string keyword = search.Text.Trim();
+                foreach (var item in items)
+                {
+                    if ((filter.SelectedIndex > 0 && KindText(item.Kind) != (string)filter.SelectedItem) ||
+                        item.Title.IndexOf(keyword, StringComparison.CurrentCultureIgnoreCase) < 0) continue;
+                    int row = grid.Rows.Add(selected.Contains(item.Key), item.Index, item.Title, KindText(item.Kind), String.IsNullOrEmpty(item.PublishDate) ? "—" : item.PublishDate, MediaInfo.FormatDuration(item.Duration));
+                    grid.Rows[row].Tag = item;
+                }
+                emptyHint.Visible = grid.Rows.Count == 0;
+                if (emptyHint.Visible) emptyHint.BringToFront();
             }
+            finally { grid.ResumeLayout(); }
             UpdateControls();
         }
+
         void UpdateControls()
         {
-            count.Text=String.Format("已选 {0} / 共 {1} 个作品",selected.Count,items.Count);
-            start.Text=String.Format("开始下载（{0} 项）",selected.Count);start.Enabled=selected.Count>0 && !loading;
-            more.Visible=hasMore;more.Enabled=hasMore && !loading;quality.Enabled=codec.Enabled=mode.SelectedIndex==0;
+            count.Text = String.Format("已选 {0} / 共 {1} 个作品", selected.Count, items.Count);
+            start.Text = String.Format("开始下载（{0} 项）", selected.Count);
+            start.Enabled = selected.Count > 0 && !loading;
+            bool moreChanged = more.Visible != hasMore;
+            more.Visible = hasMore;
+            more.Enabled = hasMore && !loading;
+            quality.Enabled = codec.Enabled = mode.SelectedIndex == 0;
+            if (moreChanged) Arrange();
         }
+
         void Toggle(DataGridViewRow row)
         {
-            var item=(AuthorWorkItem)row.Tag;
-            if(!selected.Remove(item.Key))selected.Add(item.Key);
-            row.Cells[0].Value=selected.Contains(item.Key);UpdateControls();
+            var item = (AuthorWorkItem)row.Tag;
+            if (!selected.Remove(item.Key)) selected.Add(item.Key);
+            row.Cells[0].Value = selected.Contains(item.Key);
+            UpdateControls();
         }
+
         void ChangeVisible(bool inverse)
         {
-            foreach(DataGridViewRow row in grid.Rows){
-                var key=((AuthorWorkItem)row.Tag).Key;
-                if(!inverse || !selected.Remove(key))selected.Add(key);
-                row.Cells[0].Value=selected.Contains(key);
+            foreach (DataGridViewRow row in grid.Rows)
+            {
+                var key = ((AuthorWorkItem)row.Tag).Key;
+                if (!inverse || !selected.Remove(key)) selected.Add(key);
+                row.Cells[0].Value = selected.Contains(key);
             }
             UpdateControls();
         }
+
         async Task LoadMore()
         {
-            if(loading || !hasMore)return;
-            int next=Math.Min(600,limit*2);
-            loading=true;more.Text="加载中…";UpdateControls();
-            try{
-                var catalog=await fetchMore(next,lifetime.Token);
-                if(IsDisposed || lifetime.IsCancellationRequested)return;
-                if(catalog==null)throw new InvalidOperationException("主页已跳转，请重新解析。");
-                limit=next;Append(catalog);
-            }catch(OperationCanceledException){}
-            catch(Exception ex){if(!IsDisposed)notice.Text="加载更多失败："+ex.Message;}
-            finally{if(!IsDisposed){loading=false;more.Text="加载更多";UpdateControls();}}
+            if (loading || !hasMore) return;
+            int next = Math.Min(600, limit * 2);
+            loading = true; more.Text = "加载中…"; UpdateControls();
+            try
+            {
+                var catalog = await fetchMore(next, lifetime.Token);
+                if (IsDisposed || lifetime.IsCancellationRequested) return;
+                if (catalog == null) throw new InvalidOperationException("主页已跳转，请重新解析。");
+                limit = next; Append(catalog);
+                Arrange();
+            }
+            catch (OperationCanceledException) { }
+            catch (Exception ex) { if (!IsDisposed) { notice.Text = "加载更多失败：" + ex.Message; Arrange(); } }
+            finally { if (!IsDisposed) { loading = false; more.Text = "加载更多"; UpdateControls(); } }
         }
+
         protected override void Dispose(bool disposing)
         {
-            if(disposing && !IsDisposed && lifetime!=null){lifetime.Cancel();lifetime.Dispose();}
+            if (disposing && !IsDisposed)
+            {
+                if (lifetime != null) { lifetime.Cancel(); lifetime.Dispose(); }
+                if (smallFont != null) smallFont.Dispose();
+                if (boldFont != null) boldFont.Dispose();
+            }
             base.Dispose(disposing);
         }
+
+        static void CheckContainerBounds(Control container, string label)
+        {
+            var visible = container.Controls.Cast<Control>().Where(c => c.Visible).ToList();
+            foreach (var c in visible)
+            {
+                if (!container.ClientRectangle.Contains(c.Bounds))
+                    throw new Exception(label + "控件越界：" + c.GetType().Name + " / " + c.Text);
+                foreach (var d in visible)
+                {
+                    if (d == c) continue;
+                    // emptyHint 仅在空列表时覆盖在 grid 之上，属于预期叠加
+                    if ((c is Label && d is DataGridView) || (d is Label && c is DataGridView)) continue;
+                    if (c.Bounds.IntersectsWith(d.Bounds))
+                        throw new Exception(label + "控件重叠：" + c.GetType().Name + " 与 " + d.GetType().Name);
+                }
+            }
+        }
+
         internal async Task SmokeCheck()
         {
-            if(selected.Count!=3 || !start.Enabled || !UseSubfolder)throw new Exception("作者作品默认选择错误");
-            search.Text="查找";if(grid.Rows.Count!=1)throw new Exception("作者作品搜索失败");
-            ChangeVisible(true);search.Clear();
-            if(selected.Count!=2)throw new Exception("筛选后勾选状态丢失");
-            filter.SelectedIndex=2;if(grid.Rows.Count!=1)throw new Exception("类型筛选失败");
-            ChangeVisible(false);filter.SelectedIndex=0;await LoadMore();
-            if(items.Count!=4 || selected.Count!=3)throw new Exception("加载更多未保留勾选");
-            clear.PerformClick();if(start.Enabled || selected.Count!=0)throw new Exception("清空作者作品失败");
-            ChangeVisible(false);mode.SelectedIndex=1;
-            if(quality.Enabled || codec.Enabled)throw new Exception("音频模式错误");
-            mode.SelectedIndex=0;if(!quality.Enabled || !codec.Enabled)throw new Exception("视频模式错误");
-            foreach(var size in new[]{new Size(780,465),new Size(940,620),new Size(1100,760)}){
-                ClientSize=new Size(S(size.Width),S(size.Height));Arrange();
-                var visible=Controls.Cast<Control>().Where(c=>c.Visible).ToList();
-                if(visible.Any(c=>!ClientRectangle.Contains(c.Bounds)) || visible.Any(c=>visible.Any(d=>d!=c && c.Bounds.IntersectsWith(d.Bounds))))
-                    throw new Exception("作者弹窗控件越界或重叠");
+            if (selected.Count != 3 || !start.Enabled || !UseSubfolder) throw new Exception("作者作品默认选择错误");
+            search.Text = "查找"; if (grid.Rows.Count != 1) throw new Exception("作者作品搜索失败");
+            ChangeVisible(true); search.Clear();
+            if (selected.Count != 2) throw new Exception("筛选后勾选状态丢失");
+            filter.SelectedIndex = 2; if (grid.Rows.Count != 1) throw new Exception("类型筛选失败");
+            ChangeVisible(false); filter.SelectedIndex = 0; await LoadMore();
+            if (items.Count != 4 || selected.Count != 3) throw new Exception("加载更多未保留勾选");
+            clear.PerformClick(); if (start.Enabled || selected.Count != 0) throw new Exception("清空作者作品失败");
+            ChangeVisible(false); mode.SelectedIndex = 1;
+            if (quality.Enabled || codec.Enabled) throw new Exception("音频模式错误");
+            mode.SelectedIndex = 0; if (!quality.Enabled || !codec.Enabled) throw new Exception("视频模式错误");
+            foreach (var size in new[] { new Size(760, 500), new Size(960, 640), new Size(1180, 780) })
+            {
+                ClientSize = new Size(S(size.Width), S(size.Height));
+                Arrange();
+                CheckContainerBounds(this, "作者弹窗");
+                CheckContainerBounds(toolbarCard, "工具栏卡片");
+                CheckContainerBounds(listCard, "作品列表卡片");
+                CheckContainerBounds(actionCard, "下载操作卡片");
+                if (subfolder.GetPreferredSize(Size.Empty).Width > subfolder.Width)
+                    throw new Exception("作者弹窗子文件夹复选框文字被截断");
             }
         }
     }

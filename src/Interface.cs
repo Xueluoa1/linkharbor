@@ -23,6 +23,7 @@ namespace LinkHarbor
         [DllImport("user32.dll")] static extern bool ReleaseCapture();
         [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern IntPtr SendMessage(IntPtr hWnd,int msg,IntPtr wParam,string lParam);
         [DllImport("user32.dll")] static extern IntPtr SendMessage(IntPtr hWnd,int msg,IntPtr wParam,IntPtr lParam);
+        [DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr hwnd,int attr,ref int value,int size);
         int S(float n){return (int)Math.Round(n*uiScale);}
         protected override CreateParams CreateParams
         {
@@ -448,6 +449,7 @@ namespace LinkHarbor
         void ApplyCorners()
         {
             if(surface==null||Width<1||Height<1)return;
+            try { int pref = WindowState == FormWindowState.Maximized ? 1 : 2; DwmSetWindowAttribute(Handle, 33, ref pref, sizeof(int)); } catch { }
             using(var path=Theme.Round(new RectangleF(0,0,Width,Height),S(WindowState==FormWindowState.Maximized?0:30)))
             {var old=Region;Region=new Region(path);if(old!=null)old.Dispose();}
             if(surface.Width>0&&surface.Height>0)using(var path=Theme.Round(new RectangleF(0,0,surface.Width,surface.Height),S(24)))
@@ -671,6 +673,28 @@ namespace LinkHarbor
             sites.Click+=(s,e)=>OpenHelpLink(dialog,"https://github.com/yt-dlp/yt-dlp/blob/master/supportedsites.md");
             var author=ButtonAt(dialog,"作者网站",232,640,150,34,false);author.Click+=(s,e)=>OpenHelpLink(dialog,"https://xueluo.online");
             var done=ButtonAt(dialog,"知道了",482,640,140,34,true);dialog.CancelButton=done;done.Click+=(s,e)=>dialog.Close();
+            var area=Screen.FromControl(this).WorkingArea;
+            if(dialog.Height>area.Height-S(24))
+            {
+                int targetH=Math.Max(S(460),area.Height-S(24));
+                var scroller=new Panel{AutoScroll=true,BackColor=Color.Transparent,Location=new Point(0,S(66)),Size=new Size(dialog.ClientSize.Width,targetH-(dialog.Height-dialog.ClientSize.Height)-S(124))};
+                foreach(Control ctrl in new Control[]{rights,platforms,notes,credits})
+                {
+                    dialog.Controls.Remove(ctrl);
+                    ctrl.Top-=S(66);
+                    scroller.Controls.Add(ctrl);
+                }
+                foreach(var lbl in dialog.Controls.OfType<Label>().Where(l=>l.Top>=S(140)).ToArray())
+                {
+                    dialog.Controls.Remove(lbl);
+                    lbl.Top-=S(66);
+                    scroller.Controls.Add(lbl);
+                }
+                dialog.Controls.Add(scroller);
+                dialog.ClientSize=new Size(dialog.ClientSize.Width,targetH-(dialog.Height-dialog.ClientSize.Height));
+                int btnY=(int)(dialog.ClientSize.Height/uiScale)-48;
+                Place(sites,28,btnY,190,34);Place(author,232,btnY,150,34);Place(done,482,btnY,140,34);
+            }
             return dialog;
         }
         void ToggleMaximize(){WindowState=WindowState==FormWindowState.Maximized?FormWindowState.Normal:FormWindowState.Maximized;}

@@ -137,6 +137,10 @@ test('Kuaishou, Weibo and Bilibili profile lists emit only supported media',()=>
         ['901','video',15.2,'Rocket launch','https://x.com/elonmusk/status/901'],
         ['902','gallery',0,'Photo post','https://x.com/elonmusk/status/902']
     ]);
+    const {uploadDate,formatDate}=require('../tools/media-assets.cjs');
+    assert.equal(uploadDate('2026-12-17T08:00:00Z'),'20261217');
+    assert.equal(formatDate('Thu Dec 17 12:00:00 +0800 2026'),'2026-12-17');
+    assert.equal(dy.downloadInfo({aweme_id:'77',create_time:1797480000,author:{nickname:'作者A'},video:{play_addr:{url_list:['https://v.douyinvod.com/a']}}},'77','ua').upload_date,'20261217');
     const xMerged=new Map();
     authors.merge(xMerged,xFeed.items[0],10,true);
     authors.merge(xMerged,{id:'901',url:'https://x.com/elonmusk/status/901',title:'作品 901',kind:'gallery',duration:0},10,false);
