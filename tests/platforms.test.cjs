@@ -117,6 +117,51 @@ test('Kuaishou, Weibo and Bilibili profile lists emit only supported media',()=>
     assert.equal(bili.items[0].duration,83);assert.equal(bili.items[0].url,'https://www.bilibili.com/video/BV1abc');assert.equal(bili.ended,true);
     assert.match(authors.notice(12,true),/12.*授权/);assert.match(authors.notice(0,true),/未能获取/);
     assert.equal(authors.profile('douyin',new URL('https://www.douyin.com/user/self?modal_id=42')),false);
+    assert.equal(authors.profile('bilibili',new URL('https://m.bilibili.com/space/12345')),true);
+    assert.equal(authors.profile('instagram',new URL('https://www.instagram.com/xiaofanqie00/reels/')),true);
+    assert.equal(authors.profile('instagram',new URL('https://www.instagram.com/reels/DhALUUAz6nU/')),false);
+    assert.equal(authors.profile('twitter',new URL('https://x.com/author/media')),true);
+    assert.equal(authors.linkItem('instagram',{url:'https://www.instagram.com/xiaofanqie00/reel/DhALUUAz6nU/'})?.url,'https://www.instagram.com/reel/DhALUUAz6nU/');
+    const xFeed=authors.extract('twitter',{data:{user:{result:{timeline:{instructions:[{entries:[
+        {content:{itemContent:{tweet_results:{result:{rest_id:'901',core:{user_results:{result:{core:{name:'Elon Musk',screen_name:'elonmusk'}}}},
+            legacy:{full_text:'Rocket launch https://t.co/abc',extended_entities:{media:[{type:'video',video_info:{duration_millis:15200}}]}}}}}}},
+        {content:{itemContent:{tweet_results:{result:{rest_id:'902',core:{user_results:{result:{core:{name:'Elon Musk',screen_name:'elonmusk'}}}},
+            legacy:{full_text:'Photo post https://t.co/xyz',extended_entities:{media:[{type:'photo',media_url_https:'https://pbs.twimg.com/media/p.jpg'}]}}}}}}},
+        {content:{itemContent:{tweet_results:{result:{rest_id:'903',core:{user_results:{result:{core:{name:'Other',screen_name:'other'}}}},
+            legacy:{full_text:'Other user video',extended_entities:{media:[{type:'video',video_info:{duration_millis:3000}}]}}}}}}},
+        {content:{itemContent:{tweet_results:{result:{rest_id:'904',core:{user_results:{result:{core:{name:'Elon Musk',screen_name:'elonmusk'}}}},
+            legacy:{full_text:'RT',retweeted_status_result:{result:{}},extended_entities:{media:[{type:'video'}]}}}}}}}
+    ]}]}}}}},'ua','elonmusk');
+    assert.equal(xFeed.authorName,'Elon Musk');
+    assert.deepEqual(xFeed.items.map(i=>[i.id,i.kind,i.duration,i.title,i.url]),[
+        ['901','video',15.2,'Rocket launch','https://x.com/elonmusk/status/901'],
+        ['902','gallery',0,'Photo post','https://x.com/elonmusk/status/902']
+    ]);
+    const xMerged=new Map();
+    authors.merge(xMerged,xFeed.items[0],10,true);
+    authors.merge(xMerged,{id:'901',url:'https://x.com/elonmusk/status/901',title:'作品 901',kind:'gallery',duration:0},10,false);
+    assert.equal(xMerged.get('901').kind,'video');
+});
+
+test('mobile Bilibili space landing from short share normalizes to desktop video tab',async()=>{
+    const navigated=[];
+    async function command(method,params={}){
+        if(method==='Browser.getVersion')return {userAgent:'Chrome/test'};
+        if(method==='Page.navigate'){navigated.push(params.url);return {};}
+        if(method==='Runtime.evaluate'){
+            if(!params.returnByValue)return {};
+            const current=navigated.at(-1);
+            if(current.includes('m.bilibili.com')||current==='https://b23.tv/up')
+                return {result:{value:{url:'https://m.bilibili.com/space/98765',links:[],payloads:[]}}};
+            return {result:{value:{url:'https://space.bilibili.com/98765/video',author:'测试UP主',end:true,
+                links:[{url:'https://www.bilibili.com/video/BV1test',title:'移动端跳转视频',duration:'02:10'}],payloads:[]}}};
+        }
+        return {};
+    }
+    const catalog=await authors.collectPage('bilibili','https://b23.tv/up','',120,Date.now()+5000,command,()=>{},()=>true,async()=>{});
+    assert.deepEqual(navigated,['https://b23.tv/up','https://space.bilibili.com/98765/video']);
+    assert.equal(catalog.items.length,1);
+    assert.equal(catalog.items[0].title,'移动端跳转视频');
 });
 
 test('author browser collection preserves partial results at verification and distinguishes single redirects',async()=>{
@@ -501,14 +546,53 @@ test('Overseas photo posts, Bilibili originals and per-site cookie scope',()=>{
         {module_content:{paragraphs:[{pic:{pics:[{url:'https://i0.hdslb.com/body.jpg@720w.webp',live_url:'https://v.bilivideo.com/motion.mp4'}]}}]}}]};
     assert.deepEqual(urls('bilibili',opus,'6'),['https://i0.hdslb.com/body.jpg','https://v.bilivideo.com/motion.mp4']);
     assert.deepEqual(urls('twitter',{rest_id:'2',legacy:{extended_entities:{media:[{type:'photo',media_url_https:'https://pbs.twimg.com/media/a.jpg'}]}}},'2'),['https://pbs.twimg.com/media/a.jpg?name=orig']);
+    const xVideo=galleryInfo('twitter',{rest_id:'3',legacy:{full_text:'Video tweet',extended_entities:{media:[{type:'video',video_info:{variants:[
+        {content_type:'application/x-mpegURL',url:'https://video.twimg.com/pl.m3u8'},
+        {content_type:'video/mp4',bitrate:832000,url:'https://video.twimg.com/ext_tw_video/3/pu/vid/640x360/low.mp4'},
+        {content_type:'video/mp4',bitrate:2176000,url:'https://video.twimg.com/ext_tw_video/3/pu/vid/1280x720/hd.mp4'}
+    ]}}]}}},'3','ua');
+    assert.deepEqual(xVideo.formats.map(f=>[f.height,f.url]),[
+        [360,'https://video.twimg.com/ext_tw_video/3/pu/vid/640x360/low.mp4'],
+        [720,'https://video.twimg.com/ext_tw_video/3/pu/vid/1280x720/hd.mp4']
+    ]);
     assert.deepEqual(urls('instagram',{code:'a',carousel_media:[{image_versions2:{candidates:[{width:640,url:'https://i.cdninstagram.com/s'},{width:1080,url:'https://i.cdninstagram.com/o'}]}}]},'a'),['https://i.cdninstagram.com/o']);
+    const igReel=galleryInfo('instagram',{code:'reel1',video_versions:[{height:720,width:406,url:'https://v.cdninstagram.com/720.mp4'},{height:1280,width:720,url:'https://v.cdninstagram.com/1280.mp4'}]},'reel1','ua');
+    assert.deepEqual(igReel.formats.map(f=>[f.height,f.url]),[[720,'https://v.cdninstagram.com/720.mp4'],[1280,'https://v.cdninstagram.com/1280.mp4']]);
+    assert.equal(igReel._linkharbor_assets.length,0);
+    const igMixed=galleryInfo('instagram',{code:'mix1',carousel_media:[
+        {image_versions2:{candidates:[{width:1080,url:'https://i.cdninstagram.com/p1.jpg'}]}},
+        {image_versions2:{candidates:[{width:1080,url:'https://i.cdninstagram.com/p2.jpg'}]},video_versions:[{height:1080,url:'https://v.cdninstagram.com/v2.mp4'}]}
+    ]},'mix1','ua');
+    assert.deepEqual(igMixed._linkharbor_assets.map(a=>[a.index,a.kind,a.url]),[
+        [1,'image','https://i.cdninstagram.com/p1.jpg'],
+        [2,'image','https://i.cdninstagram.com/p2.jpg'],
+        [2,'live_video','https://v.cdninstagram.com/v2.mp4']
+    ]);
     const tik=galleryInfo('tiktok',{id:'1',imagePost:{images:[{imageURL:{urlList:['https://p.tiktokcdn.com/photo']}}]},music:{playUrl:'https://p.tiktokcdn.com/music'}},'1','ua');
     assert.equal(tik.formats[0].vcodec,'none');assert.equal(tik._linkharbor_assets.length,1);
-    const {cookieHeader}=require('../tools/asset-transfer.cjs');
+    const {cookieHeader,transfer}=require('../tools/asset-transfer.cjs');
     const rows='.weibo.cn\tTRUE\t/a\tTRUE\t0\tok\t1\n.instagram.com\tTRUE\t/\tTRUE\t0\tother\t2';
     assert.equal(cookieHeader(rows,new URL('https://m.weibo.cn/a/b')),'ok=1');
     for(const host of ['m.weibo.cn/abc','weibo.cn.example/a','v.weibocdn.com/a'])assert.equal(cookieHeader(rows,new URL('https://'+host)),'');
     assert.equal(require('../tools/browser-media.cjs').safeMedia('https://p.sinaimg.cn/a\nb',['sinaimg.cn']),null);
+});
+test('asset transfer retries transient TLS disconnects and cleans up failed part file',async t=>{
+    const {transfer}=require('../tools/asset-transfer.cjs');
+    const {Readable}=require('node:stream');
+    const dir=fs.mkdtempSync(path.join(os.tmpdir(),'linkharbor-retry-test-'));
+    t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+    const part=path.join(dir,'temp.part'),dest=path.join(dir,'01');
+    const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+nmGQAAAAASUVORK5CYII=','base64');
+    let calls=0;
+    await transfer({site:'instagram',url:'https://i.cdninstagram.com/pic.png',kind:'image',part,dest},async()=>{
+        if(++calls<3)throw Error('Client network socket disconnected before secure TLS connection was established');
+        const stream=Readable.from([png]);
+        stream.statusCode=200;
+        stream.headers={'content-type':'image/png','content-length':String(png.length)};
+        return stream;
+    },0);
+    assert.equal(calls,3);
+    assert.equal(fs.readFileSync(part).equals(png),true);
 });
 test('Douyin deduplicates authorized playback qualities and maps codecs',()=>{
     const addr=h=>({height:h,width:1280,url_list:['https://v.douyinvod.com/'+h]});

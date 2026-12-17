@@ -8,6 +8,7 @@ const dns=require('node:dns/promises');
 const {once}=require('node:events');
 const {pipeline}=require('node:stream/promises');
 const {Transform}=require('node:stream');
+const {setTimeout:delay}=require('node:timers/promises');
 const {safeMedia,domainMatches}=require('./browser-media.cjs');
 const {networks}=require('./media-assets.cjs');
 
@@ -142,7 +143,25 @@ function signature(data){
     if(data[0]===255&&data[1]===10||chars.slice(4,8)==='JXL ')return 'jxl';
     return '';
 }
-async function transfer(spec,openRequest){
+function isTransientTransferError(error){
+    if(!error)return false;
+    if(['ECONNRESET','ECONNREFUSED','ETIMEDOUT','EPIPE','EAI_AGAIN','ERR_STREAM_PREMATURE_CLOSE'].includes(error.code))return true;
+    const msg=String(error.message||error);
+    return /socket disconnected|TLS|SSL|socket hang up|aborted|Premature close|请求超时|连接超时|返回 HTTP (?:429|500|502|503|504)\b/i.test(msg);
+}
+async function transfer(spec,openRequest,retryDelay=400){
+    const maxAttempts=4;
+    for(let attempt=1;attempt<=maxAttempts;attempt++){
+        try{
+            return await transferOnce(spec,openRequest);
+        }catch(error){
+            fs.rmSync(spec.part,{force:true});
+            if(attempt>=maxAttempts || !isTransientTransferError(error))throw error;
+            if(retryDelay>0)await delay(retryDelay*attempt);
+        }
+    }
+}
+async function transferOnce(spec,openRequest){
     const domains=Object.hasOwn(networks,spec.site)?networks[spec.site]:[];
     const cookies=spec.cookieFile?fs.readFileSync(spec.cookieFile,'utf8'):'';
     const headers=Object.fromEntries(Object.entries(spec.headers||{}).filter(([k])=>['Referer','User-Agent'].includes(k)));

@@ -5,12 +5,14 @@ using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Net;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Web.Script.Serialization;
+using Microsoft.Win32;
 using Microsoft.Win32.SafeHandles;
 
 namespace LinkHarbor
@@ -256,9 +258,28 @@ namespace LinkHarbor
         readonly Dictionary<string,AuthorWorkItem> byKey = new Dictionary<string,AuthorWorkItem>(StringComparer.Ordinal);
         internal readonly List<string> Tabs = new List<string>();
 
+        internal static bool HasAuthorName(string name,string platform)
+        {
+            if(String.IsNullOrWhiteSpace(name))return false;
+            string trimmed=name.Trim();
+            return !trimmed.Equals(platform,StringComparison.OrdinalIgnoreCase) &&
+                !new[]{"Instagram","TikTok","X","Twitter","YouTube"}.Any(p=>trimmed.Equals(p,StringComparison.OrdinalIgnoreCase));
+        }
+
+        static string FallbackHandle(string url)
+        {
+            Uri uri;
+            if(!Uri.TryCreate(url,UriKind.Absolute,out uri))return "";
+            string seg=uri.AbsolutePath.Trim('/').Split('/').FirstOrDefault() ?? "";
+            return seg.TrimStart('@');
+        }
+
         internal void FillMissingTitles(AuthorCatalog page)
         {
             if(page==null || Platform!=page.Platform)return;
+            if(HasAuthorName(page.AuthorName,Platform) && (!HasAuthorName(AuthorName,Platform) ||
+                String.Equals(AuthorName,FallbackHandle(ResolvedUrl),StringComparison.OrdinalIgnoreCase)))
+                AuthorName=page.AuthorName;
             foreach(var item in page.Items)
             {
                 AuthorWorkItem existing;
@@ -300,10 +321,16 @@ namespace LinkHarbor
         }
         internal static AuthorCatalog FromPlaylist(Dictionary<string,object> root,string sourceUrl,int limit)
         {
-            var catalog=new AuthorCatalog{SourceUrl=sourceUrl,ResolvedUrl=sourceUrl,Platform=Arguments.AuthorPlatform(sourceUrl),
+            string platform=Arguments.AuthorPlatform(sourceUrl);
+            var catalog=new AuthorCatalog{SourceUrl=sourceUrl,ResolvedUrl=sourceUrl,Platform=platform,
                 AuthorName=First(root,"uploader","channel","playlist_uploader","title")};
             var landing=First(root,"webpage_url","original_url");
             if(Arguments.IsAuthorUrl(landing))catalog.ResolvedUrl=landing;
+            if(!HasAuthorName(catalog.AuthorName,platform))
+            {
+                string handle=FallbackHandle(catalog.ResolvedUrl);
+                if(handle.Length>0)catalog.AuthorName=handle;
+            }
             catalog.Flatten(root,false,limit);
             return catalog;
         }
@@ -329,7 +356,7 @@ namespace LinkHarbor
             if(IsPlaylist(row))
             {
                 if(!row.ContainsKey("entries") && Arguments.IsAuthorUrl(url) && Platform=="YouTube" && Arguments.AuthorPlatform(url)==Platform &&
-                    Regex.IsMatch(new Uri(url).AbsolutePath,@"/(?:videos|shorts|streams)/?$") && !Tabs.Contains(url))Tabs.Add(url);
+                    Regex.IsMatch(new Uri(url).AbsolutePath,@"/(?:videos|shorts|streams)/?$",RegexOptions.IgnoreCase) && !Tabs.Contains(url))Tabs.Add(url);
                 bool shortTab=shorts || Regex.IsMatch(Json.Text(row,"title"),@"(?:^|[\s·-])Shorts$",RegexOptions.IgnoreCase) ||
                     Regex.IsMatch(url??ResolvedUrl,@"/shorts(?:[/?#]|$)",RegexOptions.IgnoreCase);
                 var children = Rows(row,"entries").ToList();
@@ -350,7 +377,7 @@ namespace LinkHarbor
             }
             if(Arguments.IsAuthorUrl(url))
             {
-                if(Platform=="YouTube" && Arguments.AuthorPlatform(url)==Platform && Regex.IsMatch(new Uri(url).AbsolutePath,@"/(?:videos|shorts|streams)/?$") && !Tabs.Contains(url))Tabs.Add(url);
+                if(Platform=="YouTube" && Arguments.AuthorPlatform(url)==Platform && Regex.IsMatch(new Uri(url).AbsolutePath,@"/(?:videos|shorts|streams)/?$",RegexOptions.IgnoreCase) && !Tabs.Contains(url))Tabs.Add(url);
                 return;
             }
             string id=Json.Text(row,"id");
@@ -398,6 +425,11 @@ namespace LinkHarbor
             if(Json.Text(data,"redirectType")=="single")return null;
             var catalog=new AuthorCatalog{SourceUrl=source,ResolvedUrl=resolved,Platform=Arguments.AuthorPlatform(resolved),
                 AuthorName=Json.Text(data,"authorName"),Notice=Json.Text(data,"notice"),Truncated=Json.Text(data,"truncated")=="True"};
+            if(!HasAuthorName(catalog.AuthorName,catalog.Platform))
+            {
+                string handle=FallbackHandle(catalog.ResolvedUrl);
+                if(handle.Length>0)catalog.AuthorName=handle;
+            }
             foreach(var row in Rows(data,"items"))catalog.Add(new AuthorWorkItem{Id=Json.Text(row,"id"),Title=Json.Text(row,"title"),
                 Url=Json.Text(row,"url"),Duration=Json.Number(row,"duration"),Kind=Json.Text(row,"kind"),
                 PreResolvedInfoJson=Json.Text(row,"preResolvedInfoJson")},limit);
@@ -513,23 +545,24 @@ namespace LinkHarbor
             string path=uri.AbsolutePath.TrimEnd('/');
             if(Regex.IsMatch(uri.Query,@"[?&](?:modal_id|bvid)=",RegexOptions.IgnoreCase) ||
                 (path.EndsWith("/watch",StringComparison.OrdinalIgnoreCase) && Regex.IsMatch(uri.Query,@"[?&]v=",RegexOptions.IgnoreCase)) ||
-                Regex.IsMatch(path, @"/(?:video|note|slides|explore|discovery/item|short-video|(?:fw/)?photo|status|detail|tv/show|p|reel|opus)/|/read/cv",RegexOptions.IgnoreCase))return false;
+                Regex.IsMatch(path, @"/(?:video|note|slides|explore|discovery/item|short-video|(?:fw/)?photo|status|detail|tv/show|p|reels?|opus)/|/read/cv",RegexOptions.IgnoreCase))return false;
             switch(AuthorPlatform(url))
             {
-                case "YouTube":return Regex.IsMatch(path,@"^/(?:@[^/]+|(?:channel|c|user)/[^/]+)(?:/(?:videos|shorts|streams|featured))?$");
-                case "哔哩哔哩":return (uri.Host=="space.bilibili.com" && Regex.IsMatch(path,@"^/\d+(?:/(?:upload/video|video|lists)(?:/[\w-]+)?)?$")) ||
-                    (uri.Host=="www.bilibili.com" && path.StartsWith("/medialist/",StringComparison.Ordinal));
-                case "抖音":return Regex.IsMatch(path,@"^/(?:share/)?user/[^/]+$");
-                case "小红书":return Regex.IsMatch(path,@"^/user/profile/[^/]+$");
-                case "快手":return HostMatches(uri.Host,"kuaishou.com") && Regex.IsMatch(path,@"^/profile/[^/]+$");
+                case "YouTube":return Regex.IsMatch(path,@"^/(?:@[^/]+|(?:channel|c|user)/[^/]+)(?:/(?:videos|shorts|streams|featured|playlists|releases|podcasts))?$",RegexOptions.IgnoreCase);
+                case "哔哩哔哩":return (uri.Host.Equals("space.bilibili.com",StringComparison.OrdinalIgnoreCase) && Regex.IsMatch(path,@"^/\d+(?:/(?:upload/video|video|lists)(?:/[\w-]+)?)?$",RegexOptions.IgnoreCase)) ||
+                    ((uri.Host.Equals("m.bilibili.com",StringComparison.OrdinalIgnoreCase) || uri.Host.Equals("www.bilibili.com",StringComparison.OrdinalIgnoreCase)) && Regex.IsMatch(path,@"^/space/\d+$",RegexOptions.IgnoreCase)) ||
+                    (uri.Host.Equals("www.bilibili.com",StringComparison.OrdinalIgnoreCase) && path.StartsWith("/medialist/",StringComparison.OrdinalIgnoreCase));
+                case "抖音":return Regex.IsMatch(path,@"^/(?:share/)?user/[^/]+$",RegexOptions.IgnoreCase);
+                case "小红书":return Regex.IsMatch(path,@"^/user/profile/[^/]+$",RegexOptions.IgnoreCase);
+                case "快手":return HostMatches(uri.Host,"kuaishou.com") && Regex.IsMatch(path,@"^/profile/[^/]+$",RegexOptions.IgnoreCase);
                 case "微博":
                     if(uri.Host=="m.weibo.cn")return Regex.IsMatch(path,@"^/(?:u|profile)/\d+$");
                     if(!HostMatches(uri.Host,"weibo.com"))return false;
                     return Regex.IsMatch(path,@"^/(?:u/\d+|n/[^/]+)$") ||
                         (Regex.IsMatch(path,@"^/[\w%.-]+$") && !Regex.IsMatch(path,@"^/(?:u|n|tv|p|ajax|detail|status|login|signup|newlogin|home|search|hot|hotsearch|discover|profile|settings|message|messages|mygroups|fav|friends|about|video|v|ttarticle|weibo|comment|service)$",RegexOptions.IgnoreCase));
                 case "TikTok":return Regex.IsMatch(path,@"^/@[\w.-]+$");
-                case "X":return Regex.IsMatch(path,@"^/[a-zA-Z0-9_]{1,15}$") && !Regex.IsMatch(path,@"^/(?:i|home|explore|search|settings|login|logout|signup|account|messages|notifications|compose|intent|share|tos|privacy|about|help|jobs|download|hashtag|lists|bookmarks|communities|premium|grok)$",RegexOptions.IgnoreCase);
-                case "Instagram":return Regex.IsMatch(path,@"^/[\w.]+$") && !Regex.IsMatch(path,@"^/(?:p|reel|reels|stories|explore|accounts|direct|about|developer|developers|directory|legal|privacy|api|web|challenge|emails|terms|press|static)$",RegexOptions.IgnoreCase);
+                case "X":return Regex.IsMatch(path,@"^/[a-zA-Z0-9_]{1,15}(?:/(?:media|with_replies|highlights))?$",RegexOptions.IgnoreCase) && !Regex.IsMatch(path,@"^/(?:i|home|explore|search|settings|login|logout|signup|account|messages|notifications|compose|intent|share|tos|privacy|about|help|jobs|download|hashtag|lists|bookmarks|communities|premium|grok)(?:/|$)",RegexOptions.IgnoreCase);
+                case "Instagram":return Regex.IsMatch(path,@"^/[\w.]+(?:/(?:reels|tagged|channel))?$",RegexOptions.IgnoreCase) && !Regex.IsMatch(path,@"^/(?:p|reel|reels|stories|explore|accounts|direct|about|developer|developers|directory|legal|privacy|api|web|challenge|emails|terms|press|static)(?:/|$)",RegexOptions.IgnoreCase);
                 default:return false;
             }
         }
@@ -540,11 +573,22 @@ namespace LinkHarbor
             return uri.AbsolutePath.Trim('/').Length>0 && (HostMatches(uri.Host,"xhslink.com") ||
                 new[]{"v.douyin.com","b23.tv","v.kuaishou.com","t.cn","vt.tiktok.com","vm.tiktok.com"}.Contains(uri.Host));
         }
+        public static string NormalizeAuthorUrl(string url)
+        {
+            url=ValidateUrl(url);
+            var uri=new Uri(url);
+            var biliSpace=Regex.Match(uri.AbsolutePath.TrimEnd('/'),@"^/space/(\d+)$",RegexOptions.IgnoreCase);
+            if(biliSpace.Success && (uri.Host.Equals("m.bilibili.com",StringComparison.OrdinalIgnoreCase) || uri.Host.Equals("www.bilibili.com",StringComparison.OrdinalIgnoreCase)))
+                return "https://space.bilibili.com/"+biliSpace.Groups[1].Value;
+            if(uri.Host.Equals("m.youtube.com",StringComparison.OrdinalIgnoreCase) && IsAuthorUrl(url))
+                return Regex.Replace(url,@"^(https?://)m\.youtube\.com(?=/|$)","$1www.youtube.com",RegexOptions.IgnoreCase);
+            return url;
+        }
         public static List<string> ParseAuthorPlaylist(string tools,string url,string proxy,string cookies,int maxItems)
         {
             var args=Common(tools,proxy,cookies);
             args.Remove("--no-playlist");
-            url=ValidateUrl(url);
+            url=NormalizeAuthorUrl(url);
             if (HostMatches(new Uri(url).Host, "bilibili.com"))
                 args.AddRange(new[] { "--plugin-dirs", Path.Combine(tools,"catalog-plugins") });
             args.AddRange(new[]{"--flat-playlist","--dump-single-json","--skip-download","--playlist-end",
@@ -557,9 +601,65 @@ namespace LinkHarbor
             return Uri.TryCreate(url, UriKind.Absolute, out uri) && HostMatches(uri.Host, "douyin.com","iesdouyin.com",
                 "xiaohongshu.com","xhslink.com","xhscdn.com","bilibili.com","b23.tv","hdslb.com","kuaishou.com","chenzhongtech.com","kwimgs.com","yximgs.com","weibo.com","weibo.cn","weibocdn.com","sinaimg.cn","t.cn");
         }
+        internal static string ParseSystemProxyServer(string proxyServer, string scheme = "https")
+        {
+            if (String.IsNullOrWhiteSpace(proxyServer)) return "";
+            string fallback = "", socks = "", targetScheme = (scheme ?? "https").ToLowerInvariant();
+            foreach (string raw in proxyServer.Split(new[] { ';' }, StringSplitOptions.RemoveEmptyEntries))
+            {
+                string part = raw.Trim();
+                if (part.Length == 0) continue;
+                int eq = part.IndexOf('=');
+                if (eq < 0)
+                {
+                    if (fallback.Length == 0) fallback = part.Contains("://") ? part : "http://" + part;
+                    continue;
+                }
+                string key = part.Substring(0, eq).Trim().ToLowerInvariant();
+                string val = part.Substring(eq + 1).Trim();
+                if (val.Length == 0) continue;
+                if (key == targetScheme) fallback = val.Contains("://") ? val : "http://" + val;
+                else if (key == "http" && fallback.Length == 0) fallback = val.Contains("://") ? val : "http://" + val;
+                else if ((key == "socks" || key == "socks5") && socks.Length == 0) socks = val.Contains("://") ? val : "socks5://" + val;
+            }
+            string candidate = fallback.Length > 0 ? fallback : socks;
+            Uri uri;
+            if (candidate.Length == 0 || !Uri.TryCreate(candidate, UriKind.Absolute, out uri) ||
+                !new[] { "http", "https", "socks5", "socks5h", "socks4" }.Contains(uri.Scheme) ||
+                String.IsNullOrEmpty(uri.Host) || uri.UserInfo.Length > 0)
+                return "";
+            return candidate;
+        }
+        static bool IsLocalOrTestHost(Uri uri)
+        {
+            if (uri == null || uri.IsLoopback) return true;
+            IPAddress ip;
+            if (IPAddress.TryParse(uri.Host, out ip) && IPAddress.IsLoopback(ip)) return true;
+            string host = uri.Host.ToLowerInvariant();
+            return host == "localhost" || host.EndsWith(".localhost") || host.EndsWith(".test") ||
+                host.EndsWith(".example") || host.EndsWith(".example.com") || host.EndsWith(".example.org") || host.EndsWith(".invalid");
+        }
+        public static string SystemProxy(string url)
+        {
+            Uri uri;
+            if (!Uri.TryCreate(url, UriKind.Absolute, out uri) || IsLocalOrTestHost(uri)) return "";
+            try
+            {
+                using (var key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Internet Settings"))
+                {
+                    if (key == null) return "";
+                    object enabled = key.GetValue("ProxyEnable");
+                    if (enabled == null || Convert.ToInt32(enabled, CultureInfo.InvariantCulture) == 0) return "";
+                    return ParseSystemProxyServer(Convert.ToString(key.GetValue("ProxyServer"), CultureInfo.InvariantCulture), uri.Scheme);
+                }
+            }
+            catch { return ""; }
+        }
         public static string EffectiveProxy(string url, string configuredProxy, bool bypassDomestic = true)
         {
-            return bypassDomestic && IsDomestic(url) ? "" : configuredProxy ?? "";
+            if (bypassDomestic && IsDomestic(url)) return "";
+            if (!String.IsNullOrWhiteSpace(configuredProxy)) return configuredProxy;
+            return SystemProxy(url);
         }
         public static List<string> Common(string tools, string proxy, string cookies)
         {
@@ -588,7 +688,9 @@ namespace LinkHarbor
             if (String.IsNullOrWhiteSpace(folder) || !Path.IsPathRooted(folder)) throw new ArgumentException("请选择完整的本地保存路径。");
             var a = Common(tools, proxy, cookies);
             if(info.CheckPlaybackCandidates)a.Add("--check-formats");
-            a.AddRange(new[] { "--newline", "--progress", "--progress-delta", "0.3", "--no-simulate", "--no-overwrites", "--continue", "--windows-filenames", "--trim-filenames", "110", "-P", folder, "-o", "%(title).70s [%(id)s].%(ext)s", "--progress-template", "download:__PROGRESS__%(progress)j", "--print", "after_move:__FILE__%(filepath)j" });
+            string fullFolder = Path.GetFullPath(folder);
+            int trimLength = Math.Max(32, Math.Min(110, 230 - fullFolder.Length));
+            a.AddRange(new[] { "--newline", "--progress", "--progress-delta", "0.3", "--no-simulate", "--no-overwrites", "--continue", "--windows-filenames", "--trim-filenames", trimLength.ToString(CultureInfo.InvariantCulture), "-P", folder, "-o", "%(title).70s [%(id)s].%(ext)s", "--progress-template", "download:__PROGRESS__%(progress)j", "--print", "after_move:__FILE__%(filepath)j" });
             a.AddRange(new[]{"--print","before_dl:__STREAMS__%(requested_formats)j"});
             if (mode == "mp3") a.AddRange(new[] { "-f", "ba/b", "-x", "--audio-format", "mp3", "--audio-quality", "0" });
             else if (mode == "audio") a.AddRange(new[] { "-f", "ba/b", "-x" });

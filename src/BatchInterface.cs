@@ -131,8 +131,8 @@ namespace LinkHarbor
         async Task RetryJobs(IList<BatchJob> requested,CancellationToken token)
         {
             var runner=new BatchRunner(engine);
-            bool needsParse=requested.Any(j=>j.Snapshot().CanRetry && j.Media==null);
-            batchPhase="parse";
+            bool needsParse=requested.Any(j=>j.Snapshot().CanRetry && j.Media==null && !j.DeferredParse);
+            if(needsParse)batchPhase="parse";
             int height=quality.SelectedItem is Quality?((Quality)quality.SelectedItem).Height:0;
             List<BatchJob> targets;
             try{targets=await runner.PrepareRetryAsync(jobs,requested,proxy.Text,cookieFiles,token,bypassDomestic.Checked);}
@@ -157,8 +157,9 @@ namespace LinkHarbor
             var q=quality.SelectedItem as Quality;
             batchPhase="download";
             string codec = new[]{"original","h264","h265","mp4-copy","av1-copy","av1"}[videoCodec.SelectedIndex];
+            var known=jobs.Except(targets).Where(j=>j.Media!=null && j.Snapshot().State!=JobState.Duplicate).Select(j=>j.Media.Identity).ToList();
             try{await new BatchRunner(engine).DownloadAsync(targets,authorFolder??folder.Text,proxy.Text,cookieFiles,modeName,q==null?0:q.Height,token,codec,bypassDomestic.Checked,
-                jobs.Count(j=>(j.Media!=null||j.DeferredParse) && j.Snapshot().State!=JobState.Duplicate)>1);}
+                jobs.Count(j=>(j.Media!=null||j.DeferredParse) && j.Snapshot().State!=JobState.Duplicate)>1,known);}
             finally
             {
                 RefreshBatchView();batchPhase="";AppendBatchLogs(targets);ShowDownloadSummary();RefreshTaskDialog();

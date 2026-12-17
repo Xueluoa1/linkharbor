@@ -6,9 +6,9 @@ const {downloadInfo} = require('./douyin.cjs');
 const {findObjects} = require('./media-assets.cjs');
 
 const sites = {
-    twitter: {domains:['x.com','twitter.com'],profile:/^\/[a-zA-Z0-9_]{1,15}\/?$/,work:/^\/[\w]+\/status\/(\d+)/,captionApi:/\/graphql\/[^/]+\/(?:UserTweets|UserMedia|UserTweetsAndReplies)\/?$/},
-    instagram: {domains:['instagram.com'],profile:/^\/[\w.]+\/?$/,work:/^\/(?:[\w.]+\/)?(?:p|reel)\/([\w-]+)/,captionApi:/\/(?:graphql\/(?:query)?|api\/v1\/feed\/user\/[^/]+)\/?$/},
-    tiktok: {domains:['tiktok.com'],profile:/^\/@[\w.-]+\/?$/,work:/^\/@[^/]+\/(?:video|photo)\/(\d+)/,captionApi:/\/api\/post\/item_list\/?$/},
+    twitter: {domains:['x.com','twitter.com'],profile:/^\/[a-zA-Z0-9_]{1,15}(?:\/(?:media|with_replies|highlights))?\/?$/i,work:/^\/[\w]+\/status\/(\d+)/,api:/\/graphql\/[^/]+\/(?:UserTweets|UserMedia|UserTweetsAndReplies|UserOriginalsTimeline|UserVideoTimeline|UserHighlightsTweets)\/?$/i},
+    instagram: {domains:['instagram.com'],profile:/^\/[\w.]+(?:\/(?:reels|tagged|channel))?\/?$/i,work:/^\/(?:[\w.]+\/)?(?:p|reels?)\/([\w-]+)/i,captionApi:/\/(?:(?:api\/)?graphql(?:\/query)?|api\/v1\/(?:feed\/user\/[^/]+|clips\/user))\/?$/i},
+    tiktok: {domains:['tiktok.com'],profile:/^\/@[\w.-]+\/?$/i,work:/^\/@[^/]+\/(?:video|photo)\/(\d+)/,captionApi:/\/api\/post\/item_list\/?$/},
     douyin: {domains:['douyin.com','iesdouyin.com'], profile:/^\/(?:share\/)?user\/[^/]+\/?$/, work:/\/(?:video|note|slides)\/(\d+)/, api:/\/aweme\/v1\/web\/aweme\/post\/?$/},
     xiaohongshu: {domains:['xiaohongshu.com','xhslink.com'], profile:/^\/user\/profile\/[^/]+\/?$/, work:/\/(?:explore|discovery\/item|user\/profile\/[^/]+)\/([\w-]+)/, api:/\/api\/sns\/web\/v1\/user_posted\/?$/},
     kuaishou: {domains:['kuaishou.com','chenzhongtech.com'],profile:/^\/profile\/[^/]+\/?$/,work:/\/(?:short-video|(?:fw\/)?photo)\/([\w-]+)/,api:/\/graphql\/?$/},
@@ -25,10 +25,11 @@ function which(url) {
 }
 function profile(site,u) {
     if(['modal_id','bvid','photoId'].some(key=>u.searchParams.has(key)))return false;
-    if(site==='twitter' && /^\/(?:i|home|explore|search|settings|login|logout|signup|account|messages|notifications|compose|intent|share|tos|privacy|about|help|jobs|download|hashtag|lists|bookmarks|communities|premium|grok)\/?$/i.test(u.pathname))return false;
-    if(site==='instagram' && /^\/(?:p|reel|reels|stories|explore|accounts|direct|about|developer|developers|directory|legal|privacy|api|web|challenge|emails|terms|press|static)\/?$/i.test(u.pathname))return false;
+    if(site==='twitter' && /^\/(?:i|home|explore|search|settings|login|logout|signup|account|messages|notifications|compose|intent|share|tos|privacy|about|help|jobs|download|hashtag|lists|bookmarks|communities|premium|grok)(?:\/|$)/i.test(u.pathname))return false;
+    if(site==='instagram' && /^\/(?:p|reel|reels|stories|explore|accounts|direct|about|developer|developers|directory|legal|privacy|api|web|challenge|emails|terms|press|static)(?:\/|$)/i.test(u.pathname))return false;
     if(site==='bilibili')return (u.hostname==='space.bilibili.com' && sites[site].profile.test(u.pathname)) ||
-        (u.hostname==='www.bilibili.com' && u.pathname.startsWith('/medialist/'));
+        ((u.hostname==='m.bilibili.com' || u.hostname==='www.bilibili.com') && /^\/space\/\d+\/?$/i.test(u.pathname)) ||
+        (u.hostname==='www.bilibili.com' && /^\/medialist\//i.test(u.pathname));
     if(['t.cn','v.douyin.com','v.kuaishou.com','xhslink.com'].includes(u.hostname))return false;
     if(site==='weibo' && /^\/(?:login|newlogin|home|hot|search|tv|ajax|settings|signup|detail|status|discover|message|messages|about)\/?$/i.test(u.pathname))return false;
     return sites[site].profile.test(u.pathname);
@@ -124,11 +125,28 @@ function work(site,record,ua) {
     case 'bilibili':
         id=record.bvid;title=record.title;duration=seconds(record.length||record.duration);
         url='https://www.bilibili.com/video/'+id;break;
+    case 'twitter': {
+        const legacy=record.legacy||{};
+        if(legacy.retweeted_status_result)return null;
+        id=record.rest_id||legacy.id_str;
+        const media=legacy.extended_entities?.media||legacy.entities?.media||[];
+        if(!id || !media.length)return null;
+        const user=record.core?.user_results?.result||{};
+        const screenName=user.core?.screen_name||user.legacy?.screen_name||record._profileHandle||'i';
+        const video=media.find(m=>m.type==='video'||m.type==='animated_gif'||m.video_info);
+        kind=video?'video':'gallery';
+        duration=video?seconds(video.video_info?.duration_millis)/1000:0;
+        const rawText=record.note_tweet?.note_tweet_results?.result?.text||legacy.full_text||'';
+        const cleaned=rawText.replace(/https?:\/\/t\.co\/\w+/g,' ').trim();
+        title=workTitle(id,cleaned);
+        url='https://x.com/'+screenName+'/status/'+id;
+        break;
+    }
     }
     if(!id || !/^[\w-]+$/.test(String(id)) || !cleanUrl(url))return null;
     return {id:String(id),title:workTitle(id,title)||'作品 '+id,url,kind,duration:kind==='gallery'?0:duration,preResolvedInfoJson};
 }
-function extract(site,data,ua) {
+function extract(site,data,ua,profileHandle='') {
     const d=data?.data||data||{};
     let rows=[],more,authorName;
     switch(site) {
@@ -148,6 +166,20 @@ function extract(site,data,ua) {
         rows=d.list?.vlist||d.archives||[...(d.items_lists?.seasons_list||[]),...(d.items_lists?.series_list||[])].flatMap(s=>s.archives||[]);
         if(d.page?.ps>0 && d.page?.pn>0)more=d.page.pn*d.page.ps<d.page.count;
         authorName=rows[0]?.author;break;
+    case 'twitter': {
+        const target=(profileHandle||'').toLowerCase();
+        const tweets=findObjects(d,r=>r.rest_id && r.legacy && !r.legacy.retweeted_status_result &&
+            (r.legacy.extended_entities?.media?.length || r.legacy.entities?.media?.length));
+        rows=[];
+        for(const t of tweets){
+            const u=t.core?.user_results?.result||{};
+            const handle=u.core?.screen_name||u.legacy?.screen_name||'';
+            if(target && handle && handle.toLowerCase()!==target)continue;
+            if(!authorName)authorName=u.core?.name||u.legacy?.name||handle;
+            rows.push(profileHandle?{...t,_profileHandle:handle||profileHandle}:t);
+        }
+        break;
+    }
     }
     return {items:rows.map(r=>work(site,r,ua)).filter(Boolean),authorName,ended:more===false||more===0||more==='0'};
 }
@@ -161,15 +193,24 @@ function linkItem(site,link) {
         const token=u.searchParams.get('xsec_token');
         url='https://www.xiaohongshu.com/explore/'+id+(token?'?xsec_token='+encodeURIComponent(token)+'&xsec_source=pc_user':'');
     }
-    if(site==='instagram')url='https://www.instagram.com/'+(u.pathname.includes('/reel/')?'reel/':'p/')+id+'/';
-    return {id,url,title:workTitle(id,link.title)||'作品 '+id,kind:/\/(?:note|slides|photo)\//.test(u.pathname)&&site!=='kuaishou'||link.gallery?'gallery':'video',duration:seconds(link.duration)};
+    if(site==='instagram')url='https://www.instagram.com/'+(/\/reels?\//i.test(u.pathname)?'reel/':'p/')+id+'/';
+    if(site==='twitter'){
+        const user=u.pathname.split('/')[1]||'i';
+        url='https://x.com/'+user+'/status/'+id;
+    }
+    const isGallery=site==='twitter'?Boolean(link.gallery):(/\/(?:note|slides|photo)\//.test(u.pathname)&&site!=='kuaishou'||Boolean(link.gallery));
+    return {id,url,title:workTitle(id,link.title)||'作品 '+id,kind:isGallery?'gallery':'video',duration:seconds(link.duration)};
 }
-function merge(items,row,limit) {
+function merge(items,row,limit,authoritative=false) {
     if(!row)return;
     const previous=items.get(row.id);
     if(!previous){if(items.size<limit)items.set(row.id,row);return;}
     if(!workTitle(row.id,previous.title) && workTitle(row.id,row.title))previous.title=row.title;
-    if(row.kind==='gallery')previous.kind='gallery';
+    if(authoritative){
+        if(row.kind==='video'||row.kind==='gallery')previous.kind=row.kind;
+    }else if(row.kind==='gallery' && !previous.duration){
+        previous.kind='gallery';
+    }
     if(!previous.duration)previous.duration=row.duration;
     if(!previous.preResolvedInfoJson && row.preResolvedInfoJson)previous.preResolvedInfoJson=row.preResolvedInfoJson;
     if(!new URL(previous.url).searchParams.has('xsec_token') && new URL(row.url).searchParams.has('xsec_token'))previous.url=row.url;
@@ -246,11 +287,15 @@ function snapshot(site,knownCaptionIds=[],manualProfile='') {
             continue;
         }
         if(site==='twitter'){
+            const owner=location.pathname.split('/')[1]?.toLowerCase();
+            if(a.pathname.split('/')[1]?.toLowerCase()!==owner)continue;
+            const mediaHref=/\/status\/\d+\/(video|photo)\//i.exec(a.pathname);
             const time=a.querySelector('time');
-            if(!time || a.pathname.split('/')[1]?.toLowerCase()!==location.pathname.split('/')[1]?.toLowerCase() ||
-                !card.querySelector('video,[data-testid="videoPlayer"],[data-testid="tweetPhoto"]'))continue;
+            const hasVideo=Boolean(mediaHref?.[1]?.toLowerCase()==='video' || card.querySelector('video,[data-testid="videoPlayer"],[data-testid="videoComponent"],[data-testid="playButton"]'));
+            const hasPhoto=Boolean(mediaHref?.[1]?.toLowerCase()==='photo' || card.querySelector('[data-testid="tweetPhoto"]'));
+            if((!time && !mediaHref) || (!hasVideo && !hasPhoto))continue;
             links.push({url:a.href,title:card.querySelector('[data-testid="tweetText"]')?.textContent,
-                gallery:!card.querySelector('video,[data-testid="videoPlayer"]')});
+                gallery:!hasVideo});
             continue;
         }
         if(site==='weibo'){
@@ -263,7 +308,7 @@ function snapshot(site,knownCaptionIds=[],manualProfile='') {
             continue;
         }
         if(site==='tiktok' && a.pathname.split('/')[1]?.toLowerCase()!==location.pathname.split('/')[1]?.toLowerCase())continue;
-        if(site==='instagram' && !/^\/(?:[\w.]+\/)?(?:p|reel)\/[\w-]+\/?$/.test(a.pathname))continue;
+        if(site==='instagram' && !/^\/(?:[\w.]+\/)?(?:p|reels?)\/[\w-]+\/?$/i.test(a.pathname))continue;
         const label=titleSelectors[site] && card.querySelector(titleSelectors[site]);
         const imageAlt=site==='instagram'?null:a.querySelector('img[alt]')?.alt;
         const alternatives=[label?.getAttribute('title'),label?.textContent,a.title,a.getAttribute('aria-label'),imageAlt,
@@ -277,7 +322,7 @@ function snapshot(site,knownCaptionIds=[],manualProfile='') {
     }
     const captions=[];
     if(site==='instagram'){
-        const missing=new Set(links.map(link=>new URL(link.url).pathname.match(/\/(?:p|reel)\/([\w-]+)/)?.[1]).filter(Boolean));
+        const missing=new Set(links.map(link=>new URL(link.url).pathname.match(/\/(?:p|reels?)\/([\w-]+)/i)?.[1]).filter(Boolean));
         for(const id of knownCaptionIds)missing.delete(id);
         // The initial grid often ships captions in JSON before it makes any feed request.
         for(const script of document.querySelectorAll('script[type="application/json"]')){
@@ -299,7 +344,7 @@ function snapshot(site,knownCaptionIds=[],manualProfile='') {
     }
     let safePayloads=[];
     try{safePayloads=JSON.parse(JSON.stringify(payloads, (k,v)=>k.startsWith('__v_')?undefined:v));}catch{}
-    return {url:location.href,author:author||document.querySelector('[data-e2e="user-title"],.user-name,.nickname,.nickname-text,h1')?.textContent,
+    return {url:location.href,author:author||document.querySelector('[data-e2e="user-title"],.user-name,.nickname,.nickname-text,header h2,h1')?.textContent,
         title:document.title,blocked,links,captions,payloads:safePayloads,end:/没有更多作品|没有更多了|已到底了/.test(text) ||
             Boolean(site==='douyin' && /暂无作品|还没有发布作品|尚未发布作品/.test(text))};
 }
@@ -330,9 +375,10 @@ async function collect(url,root,proxy,cookies,maxItems,manual=false) {
 async function collectPage(site,url,cookies,limit,deadline,command,listen,active,pause=delay,manual=false) {
     const items=new Map(),requests=new Set(),titles=new Map();
     const douyinProfile=site==='douyin' && profile(site,new URL(url))?new URL(url).pathname.replace(/\/$/,'').split('/').pop():'';
+    const twitterHandle=site==='twitter'?new URL(url).pathname.split('/').filter(Boolean)[0]||'':'';
     const manualProfile=manual?douyinProfile:'';
     let author='',pageTitle='',resolved='',landing='',ended=false,blocked=false,stale=0,previous=0,ua,overflow=false,normalized=false;
-    let emptyInstagramPolls=0,imported=0,sawWorks=false;
+    let emptySpaPolls=0,imported=0,sawWorks=false;
     function rememberTitle(id,title){
         if(titles.size<limit*4 || items.has(id) || titles.has(id))titles.set(id,title);
     }
@@ -340,7 +386,7 @@ async function collectPage(site,url,cookies,limit,deadline,command,listen,active
         if(!author && page.authorName)author=page.authorName;
         for(const row of page.items){
             if(items.size>=limit && !items.has(row.id))overflow=true;
-            merge(items,row,limit);
+            merge(items,row,limit,fromFeed);
             if(fromFeed && workTitle(row.id,row.title))rememberTitle(row.id,row.title);
         }
         if(page.ended)ended=true;
@@ -358,7 +404,10 @@ async function collectPage(site,url,cookies,limit,deadline,command,listen,active
             const data=JSON.parse(r.base64Encoded?Buffer.from(r.body,'base64').toString('utf8'):r.body);
             if(sites[site].captionApi){
                 for(const [id,title] of feedTitles(site,data))rememberTitle(id,title);
-            }else add(extract(site,data,ua),true);
+            }else{
+                add(extract(site,data,ua,twitterHandle),true);
+                if(site==='twitter')for(const [id,title] of feedTitles(site,data))rememberTitle(id,title);
+            }
         }catch{/* A redirect may discard an outstanding response. */}
         finally{requests.delete(p.requestId);}
     });
@@ -389,10 +438,17 @@ async function collectPage(site,url,cookies,limit,deadline,command,listen,active
                     return {redirectType:'single',resolvedUrl:u.href};
             }else{
                 resolved=u.href;
-                if(site==='bilibili'&&!normalized && /^\/\d+\/?$/.test(u.pathname)){
-                    normalized=true;await command('Page.navigate',{url:u.origin+u.pathname.replace(/\/$/,'')+'/video'});continue;
+                if(site==='bilibili'&&!normalized){
+                    const mobileUid=(u.hostname==='m.bilibili.com'||u.hostname==='www.bilibili.com') && u.pathname.match(/^\/space\/(\d+)\/?$/i)?.[1];
+                    if(mobileUid || (u.hostname==='space.bilibili.com' && /^\/\d+\/?$/.test(u.pathname))){
+                        normalized=true;
+                        const uid=mobileUid||u.pathname.replace(/\//g,'');
+                        await command('Page.navigate',{url:'https://space.bilibili.com/'+uid+'/video'});continue;
+                    }
                 }
-                author=author||caption(page.author);pageTitle=caption(page.title).split(/\s[-_·]\s/)[0];
+                author=author||caption(page.author);
+                const candidateTitle=caption(page.title).split(/\s[-_·]\s/)[0];
+                if(candidateTitle && candidateTitle.toLowerCase()!==site)pageTitle=pageTitle||candidateTitle;
                 for(const data of page.payloads)add(extract(site,data,ua),true);
                 for(const link of page.links){const item=linkItem(site,link);if(item)add({items:[item]});}
                 for(const [id,value] of page.captions||[]){
@@ -408,7 +464,7 @@ async function collectPage(site,url,cookies,limit,deadline,command,listen,active
                 // The profile shell can render several seconds before either its cards or its verification prompt.
                 if(douyinProfile && !sawWorks && (manual || Date.now()<initialLoadDeadline)){await pause(750);continue;}
                 if(ended)break;
-                if(site==='instagram' && !items.size && emptyInstagramPolls++<5){await pause(750);continue;}
+                if((site==='instagram'||site==='twitter'||site==='tiktok') && !items.size && Date.now()<initialLoadDeadline && emptySpaPolls++<14){await pause(750);continue;}
                 stale=items.size===previous?stale+1:0;previous=items.size;
                 if(stale>=(items.size?4:5))break;
                 await command('Runtime.evaluate',{expression:'('+advance+')('+JSON.stringify(site)+')'});

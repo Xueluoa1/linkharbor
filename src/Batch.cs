@@ -261,10 +261,10 @@ namespace LinkHarbor
         internal static bool GalleryFallback(Uri uri,string error)
         {
             bool post=(Arguments.HostMatches(uri.Host,"x.com","twitter.com") && uri.AbsolutePath.Contains("/status/")) ||
-                (Arguments.HostMatches(uri.Host,"instagram.com") && Regex.IsMatch(uri.AbsolutePath,@"^/(?:p|reel)/")) ||
+                (Arguments.HostMatches(uri.Host,"instagram.com") && Regex.IsMatch(uri.AbsolutePath,@"^/(?:[\w.]+/)?(?:p|reels?)/",RegexOptions.IgnoreCase)) ||
                 Arguments.HostMatches(uri.Host,"tiktok.com");
-            if(!post || Regex.IsMatch(error,@"403|429|login required|log in|sign in|private|forbidden|unavailable in your|DRM",RegexOptions.IgnoreCase))return false;
-            return Regex.IsMatch(error,@"no (?:video|media|formats)|does not (?:contain|have) (?:a |any )?(?:video|media)|no downloadable|no supported media|only images|photo mode|requested format is not available",RegexOptions.IgnoreCase) ||
+            if(!post || Regex.IsMatch(error,@"403|429|login required|log in|sign in|not available to everyone|certain audiences|private|forbidden|unavailable in your|DRM",RegexOptions.IgnoreCase))return false;
+            return Regex.IsMatch(error,@"no (?:video|media|formats)|does not (?:contain|have) (?:a |any )?(?:video|media)|no downloadable|no supported media|only images|photo mode|requested format is not available|BoringSSL|SSL_connect|SSL_ERROR|SSLError|UNEXPECTED_EOF|curl: \((?:35|56)\)",RegexOptions.IgnoreCase) ||
                 (Arguments.HostMatches(uri.Host,"tiktok.com") && uri.AbsolutePath.Contains("/photo/") && error.Contains("Unsupported URL"));
         }
         static readonly SemaphoreSlim BrowserLock=new SemaphoreSlim(1,1);
@@ -329,7 +329,7 @@ namespace LinkHarbor
             string proxy,string[] cookies,CancellationToken token,bool bypassDomestic)
         {
             var targets=requested.Distinct().Where(j=>batch.Contains(j) && j.Snapshot().CanRetry).ToList();
-            var missing=targets.Where(j=>j.Media==null).ToList();
+            var missing=targets.Where(j=>j.Media==null && !j.DeferredParse).ToList();
             if(missing.Count>0)
             {
                 try{await ParseAsync(missing,proxy,cookies,token,bypassDomestic).ConfigureAwait(false);}
@@ -344,7 +344,7 @@ namespace LinkHarbor
                     }
                 }
             }
-            return targets.Where(j=>j.Media!=null && j.Snapshot().State!=JobState.Duplicate).ToList();
+            return targets.Where(j=>(j.Media!=null || j.DeferredParse) && j.Snapshot().State!=JobState.Duplicate).ToList();
         }
         internal static void SetConnection(List<string> args,string link,bool bypassDomestic,string cookieFile)
         {
@@ -358,7 +358,7 @@ namespace LinkHarbor
         }
         public async Task<AuthorCatalog> ParseAuthorAsync(string link,string proxy,string[] cookieFiles,bool bypassDomestic,int maxItems,CancellationToken token,bool manualVerification=false)
         {
-            string url=Arguments.ValidateUrl(link);
+            string url=Arguments.NormalizeAuthorUrl(link);
             if(!Arguments.IsAuthorUrl(url) && !Arguments.IsShortShareUrl(url))return null;
             int limit=Math.Max(30,Math.Min(600,maxItems));
             var sources=await Task.Run(()=>SiteCookieFile.Load(cookieFiles),token).ConfigureAwait(false);
@@ -366,9 +366,10 @@ namespace LinkHarbor
             string platform=Arguments.AuthorPlatform(url);
             bool bili=platform=="哔哩哔哩";
             bool allowPageFallback=bili || platform=="X" || platform=="Instagram" || platform=="TikTok";
+            bool browserOnlyProfile=platform=="X" || (platform=="Instagram" && new Uri(url).AbsolutePath.Trim('/').Contains("/"));
             using(var copy=new CookieCopy(url,sources))
             {
-                if(Arguments.IsDomestic(url) && (!bili || Arguments.IsShortShareUrl(url)))
+                if(browserOnlyProfile || (Arguments.IsDomestic(url) && (!bili || Arguments.IsShortShareUrl(url))))
                     return AuthorCatalog.FromBrowserJson(await RunPage("author-works.cjs",url,effective,copy.Path,token,limit,manualVerification).ConfigureAwait(false),url,limit);
                 try
                 {
@@ -458,7 +459,7 @@ namespace LinkHarbor
         {
             return DownloadAsync(jobs,folder,proxy,new[]{cookies},mode,height,token,codec,bypassDomestic);
         }
-        internal async Task DownloadAsync(IList<BatchJob> jobs,string folder,string proxy,string[] cookieFiles,string mode,int height,CancellationToken token,string codec="original",bool bypassDomestic=true,bool keepBatchNames=false)
+        internal async Task DownloadAsync(IList<BatchJob> jobs,string folder,string proxy,string[] cookieFiles,string mode,int height,CancellationToken token,string codec="original",bool bypassDomestic=true,bool keepBatchNames=false,IEnumerable<string> existingIdentities=null)
         {
             var sources=await Task.Run(()=>SiteCookieFile.Load(cookieFiles),token).ConfigureAwait(false);
             bool video = mode == "video";
@@ -468,7 +469,7 @@ namespace LinkHarbor
             if(jobs.Any(j=>j.DeferredParse))CheckedAuthorDirectory(folder);
             else Directory.CreateDirectory(folder);
             var selected=jobs.Where(j=>(j.Media!=null || j.DeferredParse) && j.Snapshot().State!=JobState.Duplicate).ToList();
-            var identities=new HashSet<string>(StringComparer.Ordinal);
+            var identities=new HashSet<string>(existingIdentities ?? Enumerable.Empty<string>(),StringComparer.Ordinal);
             foreach(var job in selected.Where(j=>j.Media!=null))
                 if(!identities.Add(job.Media.Identity))job.SetState(JobState.Duplicate,"本批次已有相同作品");
             selected.RemoveAll(j=>j.Snapshot().State==JobState.Duplicate);
@@ -543,23 +544,24 @@ namespace LinkHarbor
                 }
             },token);
         }
+        internal const int MaxAuthorDirectoryLength=180;
         internal static string AuthorFolder(string baseFolder,string author)
         {
             if(String.IsNullOrWhiteSpace(baseFolder) || !Path.IsPathRooted(baseFolder))throw new IOException("请选择完整的保存目录。");
-            string root=Path.GetFullPath(baseFolder);
-            int budget=Math.Min(64,249-root.Length-1-140);
+            string root=Path.GetFullPath(baseFolder).TrimEnd(Path.DirectorySeparatorChar,Path.AltDirectorySeparatorChar);
+            int budget=Math.Min(64,MaxAuthorDirectoryLength-root.Length-1);
             if(budget<1)throw new IOException("保存路径过长，请选用较短的保存目录。");
             string name=SafeComponent(String.IsNullOrWhiteSpace(author)?"作者":author,budget);
             if(name.Length==0)name="_";
             if(Regex.IsMatch(name,@"^(?:CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(?:COM|LPT)[1-9¹²³]) *(?:\.|$)",RegexOptions.IgnoreCase))
-                name="_"+name.Substring(0,Math.Min(name.Length,budget-1)).TrimEnd(' ','.');
+                name="_"+name.Substring(0,Math.Min(name.Length,Math.Max(0,budget-1))).TrimEnd(' ','.');
             return CheckedAuthorDirectory(Path.Combine(root,name));
         }
         internal static string CheckedAuthorDirectory(string path)
         {
             if(String.IsNullOrWhiteSpace(path) || !Path.IsPathRooted(path))throw new IOException("请选择完整的保存目录。");
             string target=Path.GetFullPath(path);
-            if(target.Length>109)throw new IOException("保存路径过长，请选择较短的目录以容纳作品和临时文件。");
+            if(target.Length>MaxAuthorDirectoryLength)throw new IOException("保存路径过长，请选择较短的目录以容纳作品和临时文件。");
             for(var dir=new DirectoryInfo(target);dir!=null;dir=dir.Parent)
                 if(dir.Attributes!=(FileAttributes)(-1) && (dir.Attributes&FileAttributes.ReparsePoint)!=0)
                     throw new IOException("作者保存路径包含重解析点，请更换目录。");
@@ -581,11 +583,12 @@ namespace LinkHarbor
             var media=job.Media;
             string root=Path.GetFullPath(folder);
             string id=SafeComponent(media.Id??"",36);
-            int limit=Math.Min(70,220-root.Length-prefix.Length-id.Length);
+            bool multi=media.Assets.Count>1;
+            int reserve=multi?229:244;
+            int limit=Math.Min(70,reserve-root.Length-prefix.Length-id.Length);
             if(limit<1)throw new IOException("保存位置路径过长，请选择较短的目录。");
             string stem=prefix+SafeComponent(media.Title,limit)+" ["+id+"]";
             if(Regex.IsMatch(stem,@"^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])\.",RegexOptions.IgnoreCase))stem="_"+stem;
-            bool multi=media.Assets.Count>1;
             string directory=multi?Path.Combine(root,stem):root,output=directory;
             Directory.CreateDirectory(directory);
             if((File.GetAttributes(directory)&FileAttributes.ReparsePoint)!=0)throw new IOException("图集目录不能是重解析点。");
@@ -599,7 +602,7 @@ namespace LinkHarbor
                     var asset=media.Assets[i];
                     string basename=multi?asset.Index.ToString("D2",System.Globalization.CultureInfo.InvariantCulture)+(asset.Kind=="live_video"?"-live":""):stem;
                     string dest=Path.Combine(directory,basename);
-                    string part=Path.Combine(directory,Guid.NewGuid().ToString("N")+".part");
+                    string part=Path.Combine(directory,Guid.NewGuid().ToString("N").Substring(0,16)+".part");
                     try
                     {
                         var request=new {site=media.Extractor,url=asset.Url,kind=asset.Kind,headers=media.HttpHeaders,

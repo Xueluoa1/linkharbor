@@ -121,6 +121,22 @@ class BatchTests
         var twins=Enumerable.Range(1,2).Select(i=>BatchJob.FromAuthorWork(i,new AuthorWorkItem{Url=origin+"/video.mp4",Kind="video",Title="重复"})).ToArray();
         await runner.DownloadAsync(twins,dest,"","","video",0,CancellationToken.None);
         Check(twins.Count(j=>j.Snapshot().State==JobState.Duplicate)==1 && twins.Count(j=>j.Snapshot().State==JobState.Complete)==1,"concurrent author tasks deduplicate after resolving identity");
+        string deepBase=Path.Combine(folder,new string('d',Math.Max(10,130-folder.Length)));
+        string deepAuthor=BatchRunner.AuthorFolder(deepBase,new string('作',30));
+        Check(deepAuthor.Length>120 && deepAuthor.Length<=BatchRunner.MaxAuthorDirectoryLength,"author folder supports deeper realistic paths within budget");
+        var retryDeferred=new[]{
+            BatchJob.FromAuthorWork(1,new AuthorWorkItem{Url=origin+"/video.mp4",Kind="video",Title="已完成"}),
+            BatchJob.FromAuthorWork(2,new AuthorWorkItem{Url=origin+"/slow-a.mp4",Kind="video",Title="待重试"}),
+            BatchJob.FromAuthorWork(3,new AuthorWorkItem{Url=origin+"/video.mp4",Kind="video",Title="重复待重试"})
+        };
+        await runner.DownloadAsync(new[]{retryDeferred[0]},deepAuthor,"","","video",0,CancellationToken.None);
+        retryDeferred[1].SetState(JobState.Canceled,"已取消");
+        retryDeferred[2].SetState(JobState.Canceled,"已取消");
+        var prepared=await runner.PrepareRetryAsync(retryDeferred,new[]{retryDeferred[1],retryDeferred[2]},"",new string[0],CancellationToken.None,true);
+        Check(prepared.Count==2 && prepared.All(j=>j.Media==null),"deferred author retry skips upfront full-batch parse");
+        await runner.DownloadAsync(prepared,deepAuthor,"",new string[0],"video",0,CancellationToken.None,"original",true,true,new[]{retryDeferred[0].Media.Identity});
+        Check(retryDeferred[1].Snapshot().State==JobState.Complete && File.Exists(retryDeferred[1].Snapshot().File) &&
+            retryDeferred[2].Snapshot().State==JobState.Duplicate,"deferred retry resolves in slot and deduplicates against completed tasks");
     }
     static async Task CheckGallery(Engine engine,string origin,string folder)
     {
@@ -163,7 +179,9 @@ class BatchTests
         Check(BatchRunner.PageAdapter(new Uri("https://t.bilibili.com/123"))=="gallery-sites.cjs" &&
             BatchRunner.PageAdapter(new Uri("https://www.bilibili.com/video/BV123"))==null &&
             !BatchRunner.GalleryFallback(new Uri("https://x.com/u/status/1"),"403 no video") &&
-            BatchRunner.GalleryFallback(new Uri("https://x.com/u/status/1"),"No video formats found"),"native video and photo fallback routing");
+            !BatchRunner.GalleryFallback(new Uri("https://www.instagram.com/p/De6OBcWAeoV/"),"ERROR: This content isn't available to everyone") &&
+            BatchRunner.GalleryFallback(new Uri("https://www.instagram.com/p/De6OBcWAeoV/"),"ERROR: [Instagram] De6OBcWAeoV: Video info extraction failed: curl: (35) BoringSSL SSL_connect: Connection closed abruptly") &&
+            BatchRunner.GalleryFallback(new Uri("https://x.com/u/status/1"),"No video formats found"),"native video, TLS interruption and photo fallback routing");
         string scoped=Path.Combine(folder,"new-sites.txt");
         string[] domains={"weibo.cn","kuaishou.com","instagram.com","twitter.com","tiktok.com"};
         File.WriteAllLines(scoped,domains.Select(h=>"."+h+"\tTRUE\t/\tTRUE\t0\tfixture\t"+h).ToArray());

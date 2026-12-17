@@ -363,7 +363,7 @@ namespace LinkHarbor
             clearLink.Enabled=!busy && (url.TextLength>0 || jobs.Count>0);
             clearCookies.Enabled=!busy && cookieFiles.Length>0;
             RefreshPlayback();
-            bool deferred=authorFolder!=null && jobs.Any(j=>j.DeferredParse && j.Media==null);
+            bool deferred=authorFolder!=null && jobs.Any(j=>j.DeferredParse && j.Media==null && j.Snapshot().State!=JobState.Duplicate);
             mode.Enabled = !busy && (media!=null || authorFolder!=null);
             quality.Enabled = mode.Enabled && mode.SelectedIndex==0 && (deferred || jobs.Any(j=>j.Media!=null&&j.Media.HasVideo&&j.Snapshot().State!=JobState.Duplicate));
             videoCodec.Enabled=quality.Enabled;
@@ -422,7 +422,7 @@ namespace LinkHarbor
         static string Failure(string error)
         {
             string lower = error.ToLowerInvariant();
-            if (lower.Contains("sign in") || lower.Contains("login") || lower.Contains("cookies")) return "网站要求登录或验证。可在“网络与登录”选择 Cookie 文件后重试；详细原因见任务日志。";
+            if (lower.Contains("sign in") || lower.Contains("login") || lower.Contains("cookies") || lower.Contains("not available to everyone") || lower.Contains("certain audiences")) return "网站要求登录或年龄/访问验证。可在“网络与登录”绑定该站点的有效 Cookie 文件后重试；详细原因见任务日志。";
             if (lower.Contains("timed out") || lower.Contains("unable to download") || lower.Contains("connection") || lower.Contains("proxy")) return "无法连接视频网站。请检查网络，或在“网络与登录”填写可用代理后重试。详情见任务日志。";
             if (lower.Contains("unsupported url")) return "暂不支持这个链接，请确认它是视频页面或可访问的媒体直链。";
             if (lower.Contains("requested format")) return "所选格式当前不可用，请重新解析或选择另一种下载内容。";

@@ -62,6 +62,13 @@ class Tests
             .All(h=>Arguments.EffectiveProxy("https://"+h+"/",proxy)==""), "domestic domains bypass proxy by default");
         Check(Arguments.EffectiveProxy("https://youtube.com/",proxy)==proxy && Arguments.EffectiveProxy("https://douyin.com.example.org/",proxy)==proxy &&
             Arguments.EffectiveProxy("https://www.bilibili.com/",proxy,false)==proxy, "proxy toggle and exact domain boundaries");
+        Check(Arguments.ParseSystemProxyServer("127.0.0.1:7897")=="http://127.0.0.1:7897" &&
+            Arguments.ParseSystemProxyServer("http=127.0.0.1:7890;https=127.0.0.1:7891;socks=127.0.0.1:7892","https")=="http://127.0.0.1:7891" &&
+            Arguments.ParseSystemProxyServer("http=127.0.0.1:7890;https=127.0.0.1:7891","http")=="http://127.0.0.1:7890" &&
+            Arguments.ParseSystemProxyServer("socks=127.0.0.1:10808")=="socks5://127.0.0.1:10808" &&
+            Arguments.ParseSystemProxyServer("http://user:pass@127.0.0.1:7890")=="" &&
+            Arguments.SystemProxy("http://127.0.0.1:8080/video.mp4")=="" &&
+            Arguments.SystemProxy("https://fixture.example.org/video.mp4")=="","system proxy parsing and loopback/test isolation");
         var shareUrls=new[]{"https://v.douyin.com/test/","https://www.douyin.com/note/123","https://www.iesdouyin.com/share/video/123/",
             "https://m.douyin.com/video/123","https://www.douyin.com/jingxuan?modal_id=123","https://xhslink.com/a/demo",
             "https://www.xiaohongshu.com/discovery/item/abc?xsec_token=a%2Fb+=&xsec_source=share",
@@ -141,22 +148,32 @@ class Tests
     static void TestAuthorCatalog()
     {
         foreach(string path in new[]{"www.youtube.com/@abc","youtube.com/c/name/videos","youtube.com/channel/UC123/shorts",
-            "space.bilibili.com/123","space.bilibili.com/123/upload/video","www.bilibili.com/medialist/play/123",
+            "m.youtube.com/@abc/Playlists","space.bilibili.com/123","space.bilibili.com/123/upload/video","m.bilibili.com/space/123",
+            "www.bilibili.com/space/123","www.bilibili.com/medialist/play/123",
             "www.douyin.com/user/sec_uid","m.douyin.com/share/user/id","xiaohongshu.com/user/profile/123?xsec_token=a%2Bb",
             "live.kuaishou.com/profile/123","weibo.com/u/123","weibo.com/n/name","m.weibo.cn/profile/123",
-            "tiktok.com/@user","x.com/author","twitter.com/author","instagram.com/author/"})
+            "tiktok.com/@user","x.com/author","x.com/author/media","twitter.com/author","instagram.com/author/",
+            "www.instagram.com/xiaofanqie00/reels/","www.instagram.com/xiaofanqie00/tagged/"})
             Check(Arguments.IsAuthorUrl("https://"+path),"author route "+path);
+        Check(Arguments.NormalizeAuthorUrl("https://m.bilibili.com/space/123?from=share")=="https://space.bilibili.com/123" &&
+            Arguments.NormalizeAuthorUrl("https://m.youtube.com/@abc/Shorts")=="https://www.youtube.com/@abc/Shorts",
+            "mobile author routes normalize to canonical desktop URLs");
+        string deepFolder="C:\\"+new string('a',157);
+        var deepArgs=Arguments.Download("tools",new MediaInfo{Url="https://example.com/v",HasVideo=true},deepFolder,"","","video",0);
+        Check(deepArgs[deepArgs.IndexOf("--trim-filenames")+1]=="70","deep author folders tighten filename trim budget automatically");
         foreach(string path in new[]{"www.douyin.com/user/self?modal_id=123","www.tiktok.com/@a/video/42","youtube.com/watch?v=abc",
-            "x.com/u/status/1","x.com/settings","instagram.com/stories/","weibo.com/home","weibo.com/watch?v=42","evil.test/@abc","user@youtube.com/@abc"})
+            "x.com/u/status/1","x.com/settings","x.com/i/bookmarks","instagram.com/stories/","instagram.com/reels/DhALUUAz6nU/",
+            "www.instagram.com/xiaofanqie00/reel/DhALUUAz6nU/","weibo.com/home","weibo.com/watch?v=42","evil.test/@abc","user@youtube.com/@abc"})
             Check(!Arguments.IsAuthorUrl("https://"+path),"single or reserved route "+path);
         Check(new[]{"v.douyin.com","xhslink.com","b23.tv","t.cn","v.kuaishou.com","vt.tiktok.com","vm.tiktok.com"}
             .All(host=>Arguments.IsShortShareUrl("https://"+host+"/code")) && !Arguments.IsShortShareUrl("https://b23.tv.example/a"),"short host boundaries");
         string source="https://www.youtube.com/@abc";
         var flags=Arguments.ParseAuthorPlaylist("tools",source,"","",120);
         Check(!flags.Contains("--no-playlist") && flags.Contains("--flat-playlist") && flags[flags.IndexOf("--playlist-end")+1]=="120" && flags.Last()==source,"author playlist argv");
-        var spaceArgs=Arguments.ParseAuthorPlaylist("tools","https://space.bilibili.com/123","","",120);
+        var spaceArgs=Arguments.ParseAuthorPlaylist("tools","https://m.bilibili.com/space/123","","",120);
         int plugins=spaceArgs.IndexOf("--plugin-dirs");
         Check(plugins>spaceArgs.IndexOf("--no-plugin-dirs") && spaceArgs[plugins+1]==Path.Combine("tools","catalog-plugins") &&
+            spaceArgs.Last()=="https://space.bilibili.com/123" &&
             !flags.Contains("--plugin-dirs"),"only Bilibili catalogs load the bundled title extension");
         var duplicates=new AuthorCatalog();
         string workUrl="https://www.bilibili.com/video/BV1abc";
@@ -193,6 +210,10 @@ class Tests
             capped.Items[2].Kind=="short","first page of a large channel includes each available tab");
         var flat=AuthorCatalog.FromYtDlpJson("{\"entries\":[{\"id\":\"BV1abc\"},{\"id\":\"BV2abc\"}]}","https://space.bilibili.com/123",1);
         Check(flat.Truncated && flat.Items.Single().Url=="https://www.bilibili.com/video/BV1abc","flat Bilibili page URL and cap");
+        var ig=AuthorCatalog.FromYtDlpJson("{\"title\":\"Instagram\",\"entries\":[{\"id\":\"De6OBcWAeoV\",\"url\":\"https://www.instagram.com/p/De6OBcWAeoV/\"}]}","https://www.instagram.com/necomimi_b/",5);
+        Check(ig.AuthorName=="necomimi_b","Instagram handle fallback replaces generic platform title");
+        ig.FillMissingTitles(new AuthorCatalog{Platform="Instagram",AuthorName="진희냥"});
+        Check(ig.AuthorName=="진희냥","browser enrichment upgrades fallback handle to display author name");
     }
     static void CheckCookieSettings()
     {
