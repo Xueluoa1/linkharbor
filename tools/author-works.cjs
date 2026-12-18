@@ -192,6 +192,8 @@ function extract(site,data,ua,profileHandle='') {
         }
         authorName=d.user?.screen_name||d.userInfo?.screen_name;break;
     case 'bilibili':
+        if(data && (data.code===-403 || data.code===-352 || data.code===-101))
+            return {items:[],authorName,ended:true,progressed:false,blocked:true,siteNotice:''};
         rows=d.list?.vlist||d.archives||[...(d.items_lists?.seasons_list||[]),...(d.items_lists?.series_list||[])].flatMap(s=>s.archives||[]);
         if(d.page?.ps>0 && d.page?.pn>0)more=d.page.pn*d.page.ps<d.page.count;
         authorName=rows[0]?.author;break;
@@ -405,6 +407,17 @@ function advance(site) {
         window.scrollTo(0,document.documentElement.scrollHeight);
         return;
     }
+    if(site==='kuaishou'){
+        let best=null,bestArea=0;
+        for(const el of document.querySelectorAll('div,main,section')){
+            if(el.scrollHeight<=el.clientHeight+50 || el.clientWidth<window.innerWidth*0.45)continue;
+            const oy=getComputedStyle(el).overflowY;
+            if(!/(auto|scroll)/.test(oy))continue;
+            const area=el.clientWidth*el.clientHeight;
+            if(area>bestArea){best=el;bestArea=area;}
+        }
+        if(best){best.scrollTop=best.scrollHeight;return;}
+    }
     window.scrollTo(0,document.documentElement.scrollHeight);
 }
 async function collect(url,root,proxy,cookies,maxItems,manual=false) {
@@ -421,7 +434,7 @@ async function collectPage(site,url,cookies,limit,deadline,command,listen,active
     const douyinProfile=site==='douyin' && profile(site,new URL(url))?new URL(url).pathname.replace(/\/$/,'').split('/').pop():'';
     const twitterHandle=site==='twitter'?new URL(url).pathname.split('/').filter(Boolean)[0]||'':'';
     const manualProfile=manual?douyinProfile:'';
-    let author='',pageTitle='',resolved='',landing='',ended=false,blocked=false,stale=0,previous=0,ua,overflow=false,normalized=false;
+    let author='',pageTitle='',resolved='',landing='',ended=false,blocked=false,apiBlocked=false,stale=0,previous=0,ua,overflow=false,normalized=false;
     let emptySpaPolls=0,imported=0,sawWorks=false,feedEvents=0,previousFeedEvents=0,inFlightPolls=0,siteNotice='';
     function rememberMeta(id,entry){
         if(!entry)return;
@@ -432,9 +445,10 @@ async function collectPage(site,url,cookies,limit,deadline,command,listen,active
         }
     }
     function rememberTitle(id,title){rememberMeta(id,{title});}
-    function add(page,fromFeed=false){
+    function add(page,fromFeed=false,fromNetwork=false){
         if(!author && page.authorName)author=page.authorName;
-        if(fromFeed && page.progressed)feedEvents++;
+        if(fromNetwork && page.progressed)feedEvents++;
+        if(page.blocked)apiBlocked=true;
         if(!siteNotice && page.siteNotice)siteNotice=page.siteNotice;
         for(const row of page.items){
             if(items.size>=limit && !items.has(row.id))overflow=true;
@@ -459,7 +473,7 @@ async function collectPage(site,url,cookies,limit,deadline,command,listen,active
                 if(entries.size)feedEvents++;
                 for(const [id,entry] of entries)rememberMeta(id,entry);
             }else{
-                add(extract(site,data,ua,twitterHandle),true);
+                add(extract(site,data,ua,twitterHandle),true,true);
                 if(site==='twitter')for(const [id,entry] of feedMeta(site,data))rememberMeta(id,entry);
             }
         }catch{/* A redirect may discard an outstanding response. */}
@@ -530,8 +544,9 @@ async function collectPage(site,url,cookies,limit,deadline,command,listen,active
         }
         await pause(750);
     }
+    const isBlocked=blocked||apiBlocked;
     if(!sawWorks && manualProfile && Date.now()>=deadline-1800)throw Error('等待超时。请重新解析，在浏览器内完成验证并回到该作者的作品列表。');
-    if(blocked && !items.size){
+    if(isBlocked && !items.size){
         if(douyinProfile && !manual){
             const error=Error((imported?'已导入 '+imported+' 条抖音 Cookie。':'')+'抖音仍要求在网页中登录或验证，尚未返回作品列表。');
             error.code='DOUYIN_VERIFICATION_REQUIRED';
@@ -572,7 +587,7 @@ async function collectPage(site,url,cookies,limit,deadline,command,listen,active
     const timedOut=Date.now()>=deadline-1800;
     return {platform:site,authorName:author||pageTitle||'作者',resolvedUrl:resolved,
         truncated:overflow||(!ended && (items.size>=limit || timedOut)),
-        notice:notice(items.size,blocked)||siteNotice,items:[...items.values()]};
+        notice:notice(items.size,isBlocked)||siteNotice,items:[...items.values()]};
 }
 if(require.main===module){
     const [url,root,proxy='',cookies='',maxItems,mode]=process.argv.slice(2);
