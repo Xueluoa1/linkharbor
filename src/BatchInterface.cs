@@ -21,7 +21,7 @@ namespace LinkHarbor
         DataGridView taskGrid;
         Label taskSummary;
         TextBox taskDetails;
-        SoftButton taskCancel,taskOpen,taskRetry;
+        SoftButton taskCancel,taskOpen,taskRetry,taskClear;
 
         void InitializeTaskUpdates()
         {
@@ -342,11 +342,13 @@ namespace LinkHarbor
             for(int i=0;i<headers.Length;i++)taskGrid.Columns.Add(new DataGridViewTextBoxColumn{HeaderText=headers[i],FillWeight=weights[i],SortMode=DataGridViewColumnSortMode.NotSortable});
             taskDialog.Controls.Add(taskGrid);taskGrid.SelectionChanged+=(s,e)=>RefreshTaskDetails();
             taskDetails=new TextBox{Multiline=true,ReadOnly=true,WordWrap=true,ScrollBars=ScrollBars.Vertical,BorderStyle=BorderStyle.None,BackColor=Theme.Surface,ForeColor=Muted,Font=TextFont(9)};taskDialog.Controls.Add(taskDetails);
-            taskCancel=ButtonAt(taskDialog,"取消全部",24,500,120,36,false);taskCancel.Click+=(s,e)=>CancelOperation();
-            taskOpen=ButtonAt(taskDialog,"打开所选文件夹",156,500,170,36,false,"folder");
+            taskCancel=ButtonAt(taskDialog,"取消全部",24,500,110,36,false);taskCancel.Click+=(s,e)=>CancelOperation();
+            taskOpen=ButtonAt(taskDialog,"打开所选文件夹",144,500,164,36,false,"folder");
             taskOpen.Click+=(s,e)=>RevealFile(SelectedJob().Snapshot().File);
-            taskRetry=ButtonAt(taskDialog,"重试失败项",338,500,126,36,false);
+            taskRetry=ButtonAt(taskDialog,"重试失败项",318,500,116,36,false);
             taskRetry.Click+=(s,e)=>StartRetry(jobs);
+            taskClear=ButtonAt(taskDialog,"清空任务",444,500,110,36,false);
+            taskClear.Click+=(s,e)=>{if(busy || jobs.Count==0)return;ClearBatch();SetStatus("已清空任务","输入视频链接后，点击“解析链接”。");};
             taskGrid.CellDoubleClick+=(s,e)=>{if(e.RowIndex>=0)OpenCompletedJob(taskGrid.Rows[e.RowIndex].Tag as BatchJob);};
             var menu=new ContextMenuStrip();
             var play=menu.Items.Add("打开文件",null,(s,e)=>OpenCompletedJob(SelectedJob()));
@@ -370,16 +372,16 @@ namespace LinkHarbor
                     taskGrid.CurrentCell=null;
             };
             taskDialog.Disposed+=(s,e)=>menu.Dispose();
-            var close=ButtonAt(taskDialog,"关闭",756,500,140,36,true);close.Click+=(s,e)=>taskDialog.Close();taskDialog.CancelButton=close;
+            var close=ButtonAt(taskDialog,"关闭",776,500,120,36,true);close.Click+=(s,e)=>taskDialog.Close();taskDialog.CancelButton=close;
             Action layout=()=>
             {
                 float w=taskDialog.ClientSize.Width/uiScale,h=taskDialog.ClientSize.Height/uiScale;
                 Place(taskSummary,26,65,w-52,28);Place(taskGrid,24,104,w-48,h-295);Place(taskDetails,26,h-177,w-52,113);
-                Place(taskCancel,24,h-50,120,36);Place(taskOpen,156,h-50,170,36);Place(taskRetry,338,h-50,126,36);Place(close,w-164,h-50,140,36);
+                Place(taskCancel,24,h-50,110,36);Place(taskOpen,144,h-50,164,36);Place(taskRetry,318,h-50,116,36);Place(taskClear,444,h-50,110,36);Place(close,w-144,h-50,120,36);
             };
             taskDialog.Resize+=(s,e)=>layout();
             taskDialog.FormClosed+=(s,e)=>{
-                taskDialog=null;taskGrid=null;taskDetails=null;taskOpen=null;taskCancel=null;taskRetry=null;
+                taskDialog=null;taskGrid=null;taskDetails=null;taskOpen=null;taskCancel=null;taskRetry=null;taskClear=null;
                 if(taskNav.Selected){taskNav.Selected=false;homeNav.Selected=true;taskNav.Invalidate();homeNav.Invalidate();}
             };
             var area=Screen.FromControl(this).WorkingArea;
@@ -414,6 +416,7 @@ namespace LinkHarbor
             var views=jobs.Select(j=>j.Snapshot()).ToList();
             taskSummary.Text=jobs.Count==0?"尚无任务。先在主窗口输入链接，再点击“解析链接”。":"共 "+jobs.Count+" 项 · 已完成 "+views.Count(v=>v.State==JobState.Complete)+" 项 · 失败 "+views.Count(v=>v.State==JobState.Failed)+" 项 · 最多 3 项并行；关闭窗口不影响下载";
             taskRetry.Enabled=!busy && views.Any(v=>v.CanRetry);
+            taskClear.Enabled=!busy && jobs.Count>0;
             taskCancel.Enabled=busy&&operation!=null&&!operation.IsCancellationRequested;
             RefreshTaskDetails();
         }

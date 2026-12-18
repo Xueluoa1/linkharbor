@@ -722,7 +722,6 @@ namespace LinkHarbor
             if(trayIcon==null || IsDisposed)return;
             if(WindowState!=FormWindowState.Minimized)stateBeforeTray=WindowState;
             trayIcon.Visible=true;
-            ShowInTaskbar=false;
             Hide();
             if(!trayTipShown)
             {
@@ -734,9 +733,10 @@ namespace LinkHarbor
         {
             if(IsDisposed)return;
             if(trayIcon!=null)trayIcon.Visible=false;
-            ShowInTaskbar=true;
+            var target=stateBeforeTray==FormWindowState.Minimized?FormWindowState.Normal:stateBeforeTray;
+            if(WindowState==FormWindowState.Minimized)WindowState=target;
             Show();
-            WindowState=stateBeforeTray==FormWindowState.Minimized?FormWindowState.Normal:stateBeforeTray;
+            if(WindowState!=target)WindowState=target;
             Activate();
         }
         void ToggleMaximize(){WindowState=WindowState==FormWindowState.Maximized?FormWindowState.Normal:FormWindowState.Maximized;}
