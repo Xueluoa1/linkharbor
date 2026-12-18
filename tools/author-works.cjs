@@ -56,30 +56,40 @@ function weiboText(html) {
 }
 // Captions from the page's own feed may arrive before or after its visible cards.
 // Only use this map to label a work already listed on the profile.
-function feedTitles(site,data) {
-    const titles=new Map();
+function feedMeta(site,data) {
+    const meta=new Map();
+    const put=(id,title,publishDate='',duration=0)=>{
+        if(!id || (!title && !publishDate && !duration))return;
+        const key=String(id),prev=meta.get(key)||{};
+        meta.set(key,{
+            title:prev.title||title||'',
+            publishDate:prev.publishDate||publishDate||'',
+            duration:prev.duration||duration||0
+        });
+    };
     let records;
     if(site==='instagram'){
-        records=findObjects(data,r=>(r.shortcode||r.code) && (r.caption||r.edge_media_to_caption||r.title));
+        records=findObjects(data,r=>(r.shortcode||r.code) && (r.caption||r.edge_media_to_caption||r.title||r.taken_at||r.taken_at_timestamp));
         for(const r of records){
             const id=r.shortcode||r.code;
             const title=workTitle(id,r.title,r.caption?.text,r.edge_media_to_caption?.edges?.[0]?.node?.text);
-            if(title)titles.set(id,title);
+            const date=formatDate(r.taken_at||r.taken_at_timestamp||r.caption?.created_at);
+            put(id,title,date,seconds(r.video_duration));
         }
     }else if(site==='twitter'){
         records=findObjects(data,r=>r.rest_id && (r.note_tweet||r.legacy?.full_text));
         for(const r of records){
             const title=workTitle(r.rest_id,r.note_tweet?.note_tweet_results?.result?.text,r.legacy?.full_text);
-            if(title && !/^https?:\/\/t\.co\/\w+$/.test(title))titles.set(r.rest_id,title);
+            put(r.rest_id,title && !/^https?:\/\/t\.co\/\w+$/.test(title)?title:'',formatDate(r.legacy?.created_at));
         }
     }else if(site==='tiktok'){
         for(const r of data?.itemList||[]){
             if(!r?.id)continue;
             const title=workTitle(r.id,r.imagePost?.title,r.desc);
-            if(title)titles.set(String(r.id),title);
+            put(r.id,title,formatDate(r.createTime),seconds(r.video?.duration));
         }
     }
-    return titles;
+    return meta;
 }
 function work(site,record,ua) {
     if(!record||typeof record!=='object')return null;
@@ -160,7 +170,7 @@ function work(site,record,ua) {
 }
 function extract(site,data,ua,profileHandle='') {
     const d=data?.data||data||{};
-    let rows=[],more,authorName;
+    let rows=[],more,authorName,progressed=false;
     switch(site) {
     case 'douyin':
         rows=d.aweme_list||d.awemeList||[];more=d.has_more??d.hasMore;authorName=rows[0]?.author?.nickname;break;
@@ -197,12 +207,13 @@ function extract(site,data,ua,profileHandle='') {
             if(!authorName)authorName=u.core?.name||u.legacy?.name||handle;
             rows.push(profileHandle?{...t,_profileHandle:handle||profileHandle}:t);
         }
+        progressed=rows.length>0 || findObjects(d,r=>r.entryId && r.content).length>0;
         break;
     }
     }
     const siteNotice=site==='weibo' && d.bottom_tips_visible && typeof d.bottom_tips_text==='string' && /仅展示|半年|权限|登录/.test(d.bottom_tips_text)
         ? '微博提示：'+d.bottom_tips_text.trim() : '';
-    return {items:rows.map(r=>work(site,r,ua)).filter(Boolean),authorName,ended:more===false||more===0||more==='0',progressed:rows.length>0,siteNotice};
+    return {items:rows.map(r=>work(site,r,ua)).filter(Boolean),authorName,ended:more===false||more===0||more==='0',progressed:progressed||rows.length>0,siteNotice};
 }
 function linkItem(site,link) {
     const u=cleanUrl(link.url);
@@ -220,7 +231,7 @@ function linkItem(site,link) {
         url='https://x.com/'+user+'/status/'+id;
     }
     const isGallery=site==='twitter'?Boolean(link.gallery):(/\/(?:note|slides|photo)\//.test(u.pathname)&&site!=='kuaishou'||Boolean(link.gallery));
-    return {id,url,title:workTitle(id,link.title)||'作品 '+id,kind:isGallery?'gallery':'video',duration:seconds(link.duration)};
+    return {id,url,title:workTitle(id,link.title)||'作品 '+id,kind:isGallery?'gallery':'video',duration:seconds(link.duration),publishDate:formatDate(link.publishDate)};
 }
 function merge(items,row,limit,authoritative=false) {
     if(!row)return;
@@ -252,14 +263,13 @@ function snapshot(site,knownCaptionIds=[],manualProfile='') {
             new URL(location.href).searchParams.has('modal_id'))return {url:location.href,blocked:true};
     }
     const text=document.body?.innerText||'';
-    const gateSelector='iframe[src*="captcha"],[role="dialog"] input[type="password"]';
-    // Douyin keeps its captcha iframe mounted, including after a successful verification.
-    const gate=site==='douyin'?[...document.querySelectorAll(gateSelector)].some(el=>{
-        const rect=el.getBoundingClientRect();
-        return rect.width>1 && rect.height>1 && el.checkVisibility({visibilityProperty:true,opacityProperty:true});
-    }):!!document.querySelector(gateSelector);
+    const gateSelector='iframe[src*="captcha"],[role="dialog"] input[type="password"],#captcha-verify-image,[id*="captcha_container"]';
+    // Douyin keeps its captcha iframe mounted, and Bilibili may keep login overlays in DOM.
+    const isVisible=el=>{const rect=el.getBoundingClientRect();return rect.width>1 && rect.height>1 && (!el.checkVisibility || el.checkVisibility({visibilityProperty:true,opacityProperty:true}));};
+    const gate=(site==='douyin'?[...(document.querySelectorAll?.(gateSelector)||[])].some(isVisible):!!document.querySelector?.(gateSelector)) ||
+        (site==='bilibili' && [...(document.querySelectorAll?.('.bili-mini-login-wrapper,.login-panel-popover')||[])].some(isVisible));
     const blocked=/请完成安全验证|拖动滑块|请完成下列验证|登录后才能查看|登录后查看|登录后继续|请登录后使用|登录后查看更多/.test(text) ||
-        /log in to (?:see|continue)|sign in to (?:see|continue)|this account is private|these posts are protected|此帐号为私密帐号/i.test(text) ||
+        /log in to (?:see|continue)|sign in to (?:see|continue)|verify to continue|drag the slider|this account is private|these posts are protected|此帐号为私密帐号/i.test(text) ||
         gate || /\/(?:login|passport|captcha|verify)(?:\/|$)/.test(location.pathname);
     if(site==='douyin' && blocked)return {url:location.href,blocked:true,links:[],payloads:[]};
     let payloads=[],author='';
@@ -317,6 +327,7 @@ function snapshot(site,knownCaptionIds=[],manualProfile='') {
             const hasPhoto=Boolean(mediaHref?.[1]?.toLowerCase()==='photo' || card.querySelector('[data-testid="tweetPhoto"]'));
             if((!time && !mediaHref) || (!hasVideo && !hasPhoto))continue;
             links.push({url:a.href,title:card.querySelector('[data-testid="tweetText"]')?.textContent,
+                publishDate:time?.getAttribute('datetime')||card.querySelector('time[datetime]')?.getAttribute('datetime')||'',
                 gallery:!hasVideo});
             continue;
         }
@@ -356,8 +367,9 @@ function snapshot(site,knownCaptionIds=[],manualProfile='') {
                     const id=record?.code||record?.shortcode;
                     if(missing.has(id)){
                         const title=[record.title,record.caption?.text,record.edge_media_to_caption?.edges?.[0]?.node?.text]
-                            .find(s=>typeof s==='string' && s.trim() && s.trim()!==id);
-                        if(title){captions.push([id,title.slice(0,2000)]);missing.delete(id);}
+                            .find(s=>typeof s==='string' && s.trim() && s.trim()!==id)||'';
+                        const takenAt=record.taken_at||record.taken_at_timestamp||record.caption?.created_at||0;
+                        if(title || takenAt){captions.push(takenAt?[id,title.slice(0,2000),takenAt]:[id,title.slice(0,2000)]);missing.delete(id);}
                     }
                     return record;
                 });
@@ -375,9 +387,11 @@ function advance(site) {
         const list=document.querySelector('[data-e2e="user-post-list"]');
         for(let el=list?.querySelector('[data-e2e="scroll-list"]')||list;el;el=el.parentElement){
             if(el.scrollHeight>el.clientHeight+1 && /auto|scroll/.test(getComputedStyle(el).overflowY)){
-                el.scrollBy(0,Math.max(900,el.clientHeight));return;
+                el.scrollTop=el.scrollHeight;return;
             }
         }
+        window.scrollTo(0,document.documentElement.scrollHeight);
+        return;
     }
     if(site==='bilibili'){
         const next=[...document.querySelectorAll('button,.be-pager-next,.vui_pagenation--btn,.pagination-btn')].find(e=>
@@ -391,11 +405,7 @@ function advance(site) {
         window.scrollTo(0,document.documentElement.scrollHeight);
         return;
     }
-    if(site==='instagram' || site==='twitter' || site==='tiktok'){
-        window.scrollTo(0,document.documentElement.scrollHeight);
-        return;
-    }
-    window.scrollBy(0,Math.max(1400,window.innerHeight*2));
+    window.scrollTo(0,document.documentElement.scrollHeight);
 }
 async function collect(url,root,proxy,cookies,maxItems,manual=false) {
     const site=which(url);
@@ -407,15 +417,21 @@ async function collect(url,root,proxy,cookies,maxItems,manual=false) {
         (command,listen,active)=>collectPage(site,url,cookies,limit,deadline,command,listen,active,delay,manual),manual));
 }
 async function collectPage(site,url,cookies,limit,deadline,command,listen,active,pause=delay,manual=false) {
-    const items=new Map(),requests=new Set(),titles=new Map();
+    const items=new Map(),requests=new Set(),titles=new Map(),metaMap=new Map();
     const douyinProfile=site==='douyin' && profile(site,new URL(url))?new URL(url).pathname.replace(/\/$/,'').split('/').pop():'';
     const twitterHandle=site==='twitter'?new URL(url).pathname.split('/').filter(Boolean)[0]||'':'';
     const manualProfile=manual?douyinProfile:'';
     let author='',pageTitle='',resolved='',landing='',ended=false,blocked=false,stale=0,previous=0,ua,overflow=false,normalized=false;
     let emptySpaPolls=0,imported=0,sawWorks=false,feedEvents=0,previousFeedEvents=0,inFlightPolls=0,siteNotice='';
-    function rememberTitle(id,title){
-        if(titles.size<limit*4 || items.has(id) || titles.has(id))titles.set(id,title);
+    function rememberMeta(id,entry){
+        if(!entry)return;
+        if(entry.title && (titles.size<limit*4 || items.has(id) || titles.has(id)))titles.set(id,entry.title);
+        if((entry.publishDate || entry.duration) && (metaMap.size<limit*4 || items.has(id) || metaMap.has(id))){
+            const prev=metaMap.get(id)||{};
+            metaMap.set(id,{publishDate:prev.publishDate||entry.publishDate||'',duration:prev.duration||entry.duration||0});
+        }
     }
+    function rememberTitle(id,title){rememberMeta(id,{title});}
     function add(page,fromFeed=false){
         if(!author && page.authorName)author=page.authorName;
         if(fromFeed && page.progressed)feedEvents++;
@@ -439,10 +455,12 @@ async function collectPage(site,url,cookies,limit,deadline,command,listen,active
             const r=await command('Network.getResponseBody',{requestId:p.requestId});
             const data=JSON.parse(r.base64Encoded?Buffer.from(r.body,'base64').toString('utf8'):r.body);
             if(sites[site].captionApi){
-                for(const [id,title] of feedTitles(site,data))rememberTitle(id,title);
+                const entries=feedMeta(site,data);
+                if(entries.size)feedEvents++;
+                for(const [id,entry] of entries)rememberMeta(id,entry);
             }else{
                 add(extract(site,data,ua,twitterHandle),true);
-                if(site==='twitter')for(const [id,title] of feedTitles(site,data))rememberTitle(id,title);
+                if(site==='twitter')for(const [id,entry] of feedMeta(site,data))rememberMeta(id,entry);
             }
         }catch{/* A redirect may discard an outstanding response. */}
         finally{requests.delete(p.requestId);}
@@ -487,9 +505,10 @@ async function collectPage(site,url,cookies,limit,deadline,command,listen,active
                 if(candidateTitle && candidateTitle.toLowerCase()!==site)pageTitle=pageTitle||candidateTitle;
                 for(const data of page.payloads)add(extract(site,data,ua),true);
                 for(const link of page.links){const item=linkItem(site,link);if(item)add({items:[item]});}
-                for(const [id,value] of page.captions||[]){
+                for(const [id,value,takenAt] of page.captions||[]){
                     const title=workTitle(id,value);
-                    if(items.has(id) && title && !titles.has(id))rememberTitle(id,title);
+                    const publishDate=formatDate(takenAt);
+                    if(items.has(id) && (title || publishDate))rememberMeta(id,{title:!titles.has(id)?title:'',publishDate});
                 }
             }
             if(page.blocked){blocked=true;break;}
@@ -500,7 +519,7 @@ async function collectPage(site,url,cookies,limit,deadline,command,listen,active
                 // The profile shell can render several seconds before either its cards or its verification prompt.
                 if(douyinProfile && !sawWorks && (manual || Date.now()<initialLoadDeadline)){await pause(750);continue;}
                 if(ended)break;
-                if((site==='instagram'||site==='twitter'||site==='tiktok'||site==='weibo') && !items.size && !feedEvents && Date.now()<initialLoadDeadline && emptySpaPolls++<14){await pause(750);continue;}
+                if((site==='instagram'||site==='twitter'||site==='tiktok'||site==='weibo'||site==='xiaohongshu'||site==='kuaishou') && !items.size && !feedEvents && Date.now()<initialLoadDeadline && emptySpaPolls++<14){await pause(750);continue;}
                 const moved=items.size!==previous || feedEvents!==previousFeedEvents;
                 if(moved){stale=0;inFlightPolls=0;previous=items.size;previousFeedEvents=feedEvents;}
                 else if(requests.size>0 && inFlightPolls++<10){/* Wait for in-flight feed response before counting stale. */}
@@ -524,7 +543,14 @@ async function collectPage(site,url,cookies,limit,deadline,command,listen,active
         return {redirectType:'single',resolvedUrl:landing};
     if(!resolved)throw Error('未能打开作者主页。请检查分享链接或在“网络与登录”完成授权。');
     for(let i=0;requests.size && i<4 && active() && Date.now()<deadline-1000;i++)await pause(150);
-    for(const [id,item] of items)if(titles.has(id))item.title=titles.get(id);
+    for(const [id,item] of items){
+        if(titles.has(id))item.title=titles.get(id);
+        const extra=metaMap.get(id);
+        if(extra){
+            if(!item.publishDate && extra.publishDate)item.publishDate=extra.publishDate;
+            if(!item.duration && item.kind!=='gallery' && extra.duration)item.duration=extra.duration;
+        }
+    }
     const prepared=[...items.values()].filter(item=>item.preResolvedInfoJson);
     for(let i=0;i<prepared.length && active() && Date.now()<deadline-700;i+=32){
         const group=prepared.slice(i,i+32).map(item=>({item,info:JSON.parse(item.preResolvedInfoJson)}));

@@ -567,6 +567,15 @@ test('Kuaishou and Weibo map representations and original photos',()=>{
         window:{},document:{title:'@草莓拿铁z',body:{innerText:'前方有点拥堵，请登录后使用',querySelectorAll:()=>[]},querySelector:()=>null,querySelectorAll:()=>[]}
     });
     assert.equal(wbBlocked.blocked,true);
+    const biliBlocked=vm.runInNewContext('('+authors.snapshot+')("bilibili")',{
+        location:{href:'https://space.bilibili.com/946974/video',pathname:'/946974/video'},
+        window:{},document:{title:'影视飓风',body:{innerText:'',querySelectorAll:()=>[]},querySelector:()=>null,
+            querySelectorAll:sel=>sel.includes('bili-mini-login-wrapper')?[{getBoundingClientRect:()=>({width:400,height:300})}]:[]}
+    });
+    assert.equal(biliBlocked.blocked,true);
+    const xTextOnly=authors.extract('twitter',{data:{entries:[{entryId:'tweet-1',content:{itemContent:{}}}]}},'ua','nasa');
+    assert.equal(xTextOnly.items.length,0);assert.equal(xTextOnly.progressed,true);
+    assert.equal(authors.linkItem('twitter',{url:'https://x.com/nasa/status/999',title:'Launch',publishDate:'2026-05-01T12:00:00.000Z'}).publishDate,'2026-05-01');
     const state=vm.runInNewContext(ks.adapter.expression('a'),{location:{href:'https://www.kuaishou.com/short-video/a'},window:{INIT_STATE:{photo:{id:'a',photoUrl:'test'}}},document:{body:{},querySelectorAll:()=>[]}});
     assert.equal(state.item.id,'a');
 });
