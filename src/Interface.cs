@@ -12,6 +12,10 @@ namespace LinkHarbor
     {
         float uiScale=1;
         Icon appIcon;
+        NotifyIcon trayIcon;
+        ContextMenuStrip trayMenu;
+        FormWindowState stateBeforeTray=FormWindowState.Normal;
+        bool trayTipShown;
         MeshPanel surface;
         Panel body, topbar, hero;
         Card inputCard, mediaCard, transferCard, saveCard, networkCard;
@@ -52,6 +56,8 @@ namespace LinkHarbor
         {
             base.Dispose(disposing);
             if(!disposing)return;
+            if(trayIcon!=null){trayIcon.Visible=false;trayIcon.Dispose();trayIcon=null;}
+            if(trayMenu!=null){trayMenu.Dispose();trayMenu=null;}
             if(appIcon!=null){appIcon.Dispose();appIcon=null;}
             if(log!=null)log.Dispose();
             tips.Dispose();
@@ -190,6 +196,7 @@ namespace LinkHarbor
             using(var stream=typeof(MainForm).Assembly.GetManifestResourceStream("LinkHarbor.AppIcon"))
             using(var source=new Icon(stream))appIcon=(Icon)source.Clone();
             Icon=appIcon;
+            InitializeTray();
             surface=new MeshPanel{Dock=DockStyle.Fill};Controls.Add(surface);
             surface.Resize+=(s,e)=>{ApplyCorners();LayoutShell();};
 
@@ -198,7 +205,7 @@ namespace LinkHarbor
             var wordmark=LabelAt(topbar,"拾链",54,2,70,27,16,Ink,true);
             var versionLabel=LabelAt(topbar,AppInfo.DisplayVersion + " · 正式版",55,30,120,14,7,Muted,false);
             workflow=new WorkflowStrip{Font=TextFont(8.5f)};topbar.Controls.Add(workflow);
-            var minimize=ButtonAt(topbar,"",0,0,32,32,false,"min");tips.SetToolTip(minimize,"最小化");minimize.Click+=(s,e)=>WindowState=FormWindowState.Minimized;
+            var minimize=ButtonAt(topbar,"",0,0,32,32,false,"min");tips.SetToolTip(minimize,"最小化到托盘");minimize.Click+=(s,e)=>{if(diagnostics)WindowState=FormWindowState.Minimized;else HideToTray();};
             var maximize=ButtonAt(topbar,"",0,0,32,32,false,"max");tips.SetToolTip(maximize,"最大化");maximize.Click+=(s,e)=>ToggleMaximize();
             var close=ButtonAt(topbar,"",0,0,32,32,false,"close");tips.SetToolTip(close,"关闭");close.Click+=(s,e)=>Close();
             topbar.Resize+=(s,e)=>{float w=topbar.Width/uiScale;Place(workflow,Math.Max(190,(w-470)/2),2,400,42);Place(minimize,w-112,6,32,32);Place(maximize,w-75,6,32,32);Place(close,w-38,6,32,32);};
@@ -208,6 +215,8 @@ namespace LinkHarbor
                 drag.MouseUp+=(s,e)=>dragOrigin=null;drag.DoubleClick+=(s,e)=>{dragOrigin=null;ToggleMaximize();};
             }
             Resize+=(s,e)=>{
+                if(!diagnostics && WindowState==FormWindowState.Minimized){HideToTray();return;}
+                if(WindowState!=FormWindowState.Minimized)stateBeforeTray=WindowState;
                 bool zoomed=WindowState==FormWindowState.Maximized;
                 maximize.Symbol=zoomed?"restore":"max";maximize.AccessibleName=zoomed?"向下还原":"最大化";
                 tips.SetToolTip(maximize,maximize.AccessibleName);maximize.Invalidate();
@@ -696,6 +705,39 @@ namespace LinkHarbor
                 Place(sites,28,btnY,190,34);Place(author,232,btnY,150,34);Place(done,482,btnY,140,34);
             }
             return dialog;
+        }
+        void InitializeTray()
+        {
+            trayMenu=new ContextMenuStrip{Font=TextFont(9)};
+            var showItem=new ToolStripMenuItem("显示主窗口",null,(s,e)=>RestoreFromTray()){Font=TextFont(9,true)};
+            var tasksItem=new ToolStripMenuItem("打开任务列表",null,(s,e)=>{RestoreFromTray();ShowTasks();});
+            var exitItem=new ToolStripMenuItem("退出拾链",null,(s,e)=>{RestoreFromTray();Close();});
+            trayMenu.Items.AddRange(new ToolStripItem[]{showItem,tasksItem,new ToolStripSeparator(),exitItem});
+            trayIcon=new NotifyIcon{Icon=appIcon,Text="拾链下载器",ContextMenuStrip=trayMenu,Visible=false};
+            trayIcon.MouseClick+=(s,e)=>{if(e.Button==MouseButtons.Left)RestoreFromTray();};
+            trayIcon.DoubleClick+=(s,e)=>RestoreFromTray();
+        }
+        void HideToTray()
+        {
+            if(trayIcon==null || IsDisposed)return;
+            if(WindowState!=FormWindowState.Minimized)stateBeforeTray=WindowState;
+            trayIcon.Visible=true;
+            ShowInTaskbar=false;
+            Hide();
+            if(!trayTipShown)
+            {
+                trayTipShown=true;
+                trayIcon.ShowBalloonTip(2500,"拾链下载器","已最小化到系统托盘，点击图标可重新打开。",ToolTipIcon.None);
+            }
+        }
+        void RestoreFromTray()
+        {
+            if(IsDisposed)return;
+            if(trayIcon!=null)trayIcon.Visible=false;
+            ShowInTaskbar=true;
+            Show();
+            WindowState=stateBeforeTray==FormWindowState.Minimized?FormWindowState.Normal:stateBeforeTray;
+            Activate();
         }
         void ToggleMaximize(){WindowState=WindowState==FormWindowState.Maximized?FormWindowState.Normal:FormWindowState.Maximized;}
         Point? dragOrigin;

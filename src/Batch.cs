@@ -517,6 +517,7 @@ namespace LinkHarbor
                 if(!identities.Add(job.Media.Identity))job.SetState(JobState.Duplicate,"本批次已有相同作品");
             selected.RemoveAll(j=>j.Snapshot().State==JobState.Duplicate);
             foreach(var job in selected)job.ResetDownload(convert);
+            var claimedNames=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             await RunLimited(selected,async job=>
             {
                 if(job.Media==null)
@@ -531,8 +532,11 @@ namespace LinkHarbor
                 using(var copy=new CookieCopy(job.Media.Url,sources,job.Media.BrowserCookieJar))
                 {
                     string effective=Arguments.EffectiveProxy(job.Media.Url,proxy,bypassDomestic);
+                    string nameKey=(job.Media.PublishDate??"")+"|"+SafeComponent(job.Media.Title??"",70)+"|"+(job.Media.Id??"");
+                    bool nameCollision;
+                    lock(claimedNames)nameCollision=!claimedNames.Add(nameKey);
                     string prefix="";
-                    if(selected.Count>1 || keepBatchNames)
+                    if(nameCollision)
                         using(var sha=SHA256.Create())prefix="["+BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(job.Media.Url))).Replace("-","").Substring(0,12)+"] ";
                     if(video && job.Media.HasImages && !job.Media.HasVideo)
                     {

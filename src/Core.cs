@@ -808,7 +808,8 @@ namespace LinkHarbor
             {
                 const string aac = "[acodec~='^(aac|mp4a[.]40)([.]|$)']";
                 a.AddRange(new[] { "-f", "ba" + aac + "/b" + aac + "/ba/b", "-x", "--audio-format", "m4a", "--audio-quality", "0" });
-                a[a.IndexOf("-o") + 1] = "[AAC] " + a[a.IndexOf("-o") + 1];
+                int oIdx = a.IndexOf("-o") + 1;
+                a[oIdx] = datePrefix + "[AAC] " + a[oIdx].Substring(datePrefix.Length);
             }
             else
             {
@@ -827,7 +828,8 @@ namespace LinkHarbor
                     // MP4 direct links may omit codec metadata. Probe downloaded streams before reporting success.
                     format += "/b[ext=mp4]" + filter + video.Replace("~=", "~=?") + aac.Replace("~=", "~=?");
                     a.AddRange(new[] { "-f", format, "--merge-output-format", "mp4", "--remux-video", "mp4" });
-                    a[a.IndexOf("-o") + 1] = (av1 ? "[AV1 直下] " : "[MP4 快速] ") + a[a.IndexOf("-o") + 1];
+                    int oIdx = a.IndexOf("-o") + 1;
+                    a[oIdx] = datePrefix + (av1 ? "[AV1 直下] " : "[MP4 快速] ") + a[oIdx].Substring(datePrefix.Length);
                 }
                 else
                     a.AddRange(new[] { "-f", "bv*" + filter + "+ba/b" + filter + "/bv" + filter, "--merge-output-format", "mkv" });
