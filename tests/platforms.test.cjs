@@ -539,6 +539,34 @@ test('Kuaishou and Weibo map representations and original photos',()=>{
         pic_infos:{a:{largest:{url:'https://p.sinaimg.cn/original'},large:{url:'https://p.sinaimg.cn/thumb'},video:'https://v.weibocdn.com/live'}}},'1','ua');
     assert.equal(w.formats[0].height,1080);assert.deepEqual(w._linkharbor_assets.map(a=>a.url.split('/').pop()),['original','live']);
     assert.equal(w.http_headers.Referer,'https://weibo.com/');
+    const wMix=wb.postInfo({idstr:'2',text_raw:'混排测试',mix_media_info:{items:[
+        {type:'pic',data:{largest:{url:'https://p.sinaimg.cn/mix1.jpg'}}},
+        {type:'video',data:{media_info:{stream_url_hd:'https://v.weibocdn.com/mix2.mp4',duration:12}}}
+    ]}},'2','ua');
+    assert.deepEqual(wMix._linkharbor_assets.map(a=>[a.kind,a.url]),[
+        ['image','https://p.sinaimg.cn/mix1.jpg'],
+        ['live_video','https://v.weibocdn.com/mix2.mp4']
+    ]);
+    const wMixVid=wb.postInfo({idstr:'3',text_raw:'混排纯视频',mix_media_info:{items:[
+        {type:'video',data:{media_info:{playback_list:[{play_info:{url:'https://v.weibocdn.com/only.mp4',height:720}}]}}}
+    ]}},'3','ua');
+    assert.equal(wMixVid.formats[0].url,'https://v.weibocdn.com/only.mp4');
+    const wbMixExtract=authors.extract('weibo',{data:{since_id:'cursor2',list:[
+        {mblogid:'m1',text_raw:'混排图文视频',mix_media_info:{items:[{type:'pic',data:{largest:{url:'https://p.sinaimg.cn/1.jpg'}}},{type:'video',data:{media_info:{duration:9}}}]}},
+        {mblogid:'m2',text_raw:'混排纯视频',mix_media_info:{items:[{type:'video',data:{media_info:{duration:15}}}]}},
+        {mblogid:'m3',text_raw:'仅pic_ids',pic_ids:['p1']},
+        {mblogid:'m4',text_raw:'纯文字'}
+    ]}});
+    assert.deepEqual(wbMixExtract.items.map(i=>[i.id,i.kind]),[['m1','gallery'],['m2','video'],['m3','gallery']]);
+    assert.equal(wbMixExtract.ended,false);assert.equal(wbMixExtract.progressed,true);
+    const wbEnd=authors.extract('weibo',{data:{list:[{mblogid:'t1',text_raw:'纯文字'}],bottom_tips_visible:true,bottom_tips_text:'博主设置仅展示半年内微博'}});
+    assert.equal(wbEnd.ended,true);assert.equal(wbEnd.progressed,true);
+    assert.match(wbEnd.siteNotice,/仅展示半年内微博/);
+    const wbBlocked=vm.runInNewContext('('+authors.snapshot+')("weibo")',{
+        location:{href:'https://weibo.com/u/7026088257',pathname:'/u/7026088257'},
+        window:{},document:{title:'@草莓拿铁z',body:{innerText:'前方有点拥堵，请登录后使用',querySelectorAll:()=>[]},querySelector:()=>null,querySelectorAll:()=>[]}
+    });
+    assert.equal(wbBlocked.blocked,true);
     const state=vm.runInNewContext(ks.adapter.expression('a'),{location:{href:'https://www.kuaishou.com/short-video/a'},window:{INIT_STATE:{photo:{id:'a',photoUrl:'test'}}},document:{body:{},querySelectorAll:()=>[]}});
     assert.equal(state.item.id,'a');
 });

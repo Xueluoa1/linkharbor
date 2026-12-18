@@ -116,16 +116,22 @@ function work(site,record,ua) {
         duration=seconds(photo.duration)/1000;publishDate=formatDate(photo.timestamp||photo.createTime);
         url='https://www.kuaishou.com/short-video/'+id;break;
     }
-    case 'weibo':
+    case 'weibo': {
         record=record.mblog||record;
         id=record.mblogid||record.bid||record.idstr||record.id;
-        if(!id||(!record.page_info?.media_info && !record.pics?.length && !Object.keys(record.pic_infos||{}).length))return null;
-        kind=record.page_info?.media_info?'video':'gallery';
+        const mixItems=Array.isArray(record.mix_media_info?.items)?record.mix_media_info.items:[];
+        const mixVideo=mixItems.find(it=>it && (it.type==='video' || it.data?.media_info));
+        const mixPic=mixItems.some(it=>it && (it.type==='pic' || it.data?.largest || it.data?.mw2000 || it.data?.original || it.data?.large));
+        const hasPageVideo=Boolean(record.page_info?.media_info || ((record.page_info?.type==='video'||record.page_info?.object_type==='video') && record.page_info?.urls));
+        const hasPics=Boolean(record.pics?.length || Object.keys(record.pic_infos||{}).length || record.pic_ids?.length || mixPic);
+        if(!id || (!hasPageVideo && !mixVideo && !hasPics))return null;
+        kind=(hasPageVideo || (mixVideo && !mixPic))?'video':'gallery';
         title=workTitle(id,record.status_title,record.text_raw,weiboText(record.text),record.page_info?.media_info?.video_title,
             record.page_info?.page_title,record.title?.text,record.title);
-        duration=seconds(record.page_info?.media_info?.duration);
+        duration=seconds(record.page_info?.media_info?.duration || mixVideo?.data?.media_info?.duration || mixVideo?.data?.duration);
         publishDate=formatDate(record.created_at);
         url='https://weibo.com/detail/'+id;break;
+    }
     case 'bilibili':
         id=record.bvid;title=record.title;duration=seconds(record.length||record.duration);
         publishDate=formatDate(record.created||record.pubdate||record.ctime);
@@ -167,7 +173,14 @@ function extract(site,data,ua,profileHandle='') {
     }
     case 'weibo':
         rows=d.list||[d.cards||[]].flat(2).flatMap(c=>c.card_group||[c]);
-        more=d.has_more??d.hasMore;authorName=d.user?.screen_name||d.userInfo?.screen_name;break;
+        more=d.has_more??d.hasMore;
+        if(more==null && Array.isArray(d.list)){
+            if(d.bottom_tips_visible || (!d.since_id && d.list.length===0))more=false;
+            else if(d.since_id)more=true;
+        }else if(more==null && d.cardlistInfo && 'since_id' in d.cardlistInfo){
+            more=Boolean(d.cardlistInfo.since_id);
+        }
+        authorName=d.user?.screen_name||d.userInfo?.screen_name;break;
     case 'bilibili':
         rows=d.list?.vlist||d.archives||[...(d.items_lists?.seasons_list||[]),...(d.items_lists?.series_list||[])].flatMap(s=>s.archives||[]);
         if(d.page?.ps>0 && d.page?.pn>0)more=d.page.pn*d.page.ps<d.page.count;
@@ -187,7 +200,9 @@ function extract(site,data,ua,profileHandle='') {
         break;
     }
     }
-    return {items:rows.map(r=>work(site,r,ua)).filter(Boolean),authorName,ended:more===false||more===0||more==='0'};
+    const siteNotice=site==='weibo' && d.bottom_tips_visible && typeof d.bottom_tips_text==='string' && /仅展示|半年|权限|登录/.test(d.bottom_tips_text)
+        ? '微博提示：'+d.bottom_tips_text.trim() : '';
+    return {items:rows.map(r=>work(site,r,ua)).filter(Boolean),authorName,ended:more===false||more===0||more==='0',progressed:rows.length>0,siteNotice};
 }
 function linkItem(site,link) {
     const u=cleanUrl(link.url);
@@ -243,7 +258,7 @@ function snapshot(site,knownCaptionIds=[],manualProfile='') {
         const rect=el.getBoundingClientRect();
         return rect.width>1 && rect.height>1 && el.checkVisibility({visibilityProperty:true,opacityProperty:true});
     }):!!document.querySelector(gateSelector);
-    const blocked=/请完成安全验证|拖动滑块|请完成下列验证|登录后才能查看|登录后查看|登录后继续/.test(text) ||
+    const blocked=/请完成安全验证|拖动滑块|请完成下列验证|登录后才能查看|登录后查看|登录后继续|请登录后使用|登录后查看更多/.test(text) ||
         /log in to (?:see|continue)|sign in to (?:see|continue)|this account is private|these posts are protected|此帐号为私密帐号/i.test(text) ||
         gate || /\/(?:login|passport|captcha|verify)(?:\/|$)/.test(location.pathname);
     if(site==='douyin' && blocked)return {url:location.href,blocked:true,links:[],payloads:[]};
@@ -369,6 +384,13 @@ function advance(site) {
             /^(下一页|下一頁|Next)$/i.test(e.textContent.trim())&&!e.disabled&&!e.classList.contains('disabled')&&e.getAttribute('aria-disabled')!=='true');
         if(next){next.click();return;}
     }
+    if(site==='weibo'){
+        const more=[...document.querySelectorAll('button,a,[role="button"]')].find(e=>
+            /^(点击加载更多|加载更多|查看更多)$/.test(e.textContent.trim()) && e.offsetParent);
+        if(more){more.click();return;}
+        window.scrollTo(0,document.documentElement.scrollHeight);
+        return;
+    }
     if(site==='instagram' || site==='twitter' || site==='tiktok'){
         window.scrollTo(0,document.documentElement.scrollHeight);
         return;
@@ -390,12 +412,14 @@ async function collectPage(site,url,cookies,limit,deadline,command,listen,active
     const twitterHandle=site==='twitter'?new URL(url).pathname.split('/').filter(Boolean)[0]||'':'';
     const manualProfile=manual?douyinProfile:'';
     let author='',pageTitle='',resolved='',landing='',ended=false,blocked=false,stale=0,previous=0,ua,overflow=false,normalized=false;
-    let emptySpaPolls=0,imported=0,sawWorks=false;
+    let emptySpaPolls=0,imported=0,sawWorks=false,feedEvents=0,previousFeedEvents=0,inFlightPolls=0,siteNotice='';
     function rememberTitle(id,title){
         if(titles.size<limit*4 || items.has(id) || titles.has(id))titles.set(id,title);
     }
     function add(page,fromFeed=false){
         if(!author && page.authorName)author=page.authorName;
+        if(fromFeed && page.progressed)feedEvents++;
+        if(!siteNotice && page.siteNotice)siteNotice=page.siteNotice;
         for(const row of page.items){
             if(items.size>=limit && !items.has(row.id))overflow=true;
             merge(items,row,limit,fromFeed);
@@ -476,9 +500,12 @@ async function collectPage(site,url,cookies,limit,deadline,command,listen,active
                 // The profile shell can render several seconds before either its cards or its verification prompt.
                 if(douyinProfile && !sawWorks && (manual || Date.now()<initialLoadDeadline)){await pause(750);continue;}
                 if(ended)break;
-                if((site==='instagram'||site==='twitter'||site==='tiktok') && !items.size && Date.now()<initialLoadDeadline && emptySpaPolls++<14){await pause(750);continue;}
-                stale=items.size===previous?stale+1:0;previous=items.size;
-                if(stale>=(items.size?4:5))break;
+                if((site==='instagram'||site==='twitter'||site==='tiktok'||site==='weibo') && !items.size && !feedEvents && Date.now()<initialLoadDeadline && emptySpaPolls++<14){await pause(750);continue;}
+                const moved=items.size!==previous || feedEvents!==previousFeedEvents;
+                if(moved){stale=0;inFlightPolls=0;previous=items.size;previousFeedEvents=feedEvents;}
+                else if(requests.size>0 && inFlightPolls++<10){/* Wait for in-flight feed response before counting stale. */}
+                else{stale++;}
+                if(stale>=(items.size?(site==='weibo'?5:4):5))break;
                 await command('Runtime.evaluate',{expression:'('+advance+')('+JSON.stringify(site)+')'});
             }
         }
@@ -519,7 +546,7 @@ async function collectPage(site,url,cookies,limit,deadline,command,listen,active
     const timedOut=Date.now()>=deadline-1800;
     return {platform:site,authorName:author||pageTitle||'作者',resolvedUrl:resolved,
         truncated:overflow||(!ended && (items.size>=limit || timedOut)),
-        notice:notice(items.size,blocked),items:[...items.values()]};
+        notice:notice(items.size,blocked)||siteNotice,items:[...items.values()]};
 }
 if(require.main===module){
     const [url,root,proxy='',cookies='',maxItems,mode]=process.argv.slice(2);
