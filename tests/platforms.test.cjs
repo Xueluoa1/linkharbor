@@ -584,6 +584,10 @@ test('Kuaishou and Weibo map representations and original photos',()=>{
     assert.equal(wxVid.formats[0].height,1080);assert.equal(wxVid.uploader,'测试公众号');assert.equal(wxVid._linkharbor_assets.length,0);
     const wxMix=wx.articleInfo({title:'公众号图文视频',author:'测试公众号',publishDate:'2026-12-18',images:['https://mmbiz.qpic.cn/mmbiz_png/a/640?wx_fmt=png'],videos:[{streams:[{url:'https://mpvideo.qpic.cn/v2.mp4',height:720}]}]},'xyz99','https://mp.weixin.qq.com/s/xyz99','ua');
     assert.deepEqual(wxMix._linkharbor_assets.map(a=>[a.kind,a.ext]),[['live_video','mp4'],['image','png']]);
+    const wxLive=wx.articleInfo({title:'小绿书实况',author:'测试公众号',images:[{url:'https://mmbiz.qpic.cn/sz_mmbiz_jpg/a/0?wx_fmt=jpeg',liveUrl:'https://mpvideo.qpic.cn/live.mp4'}],audios:['https://res.wx.qq.com/voice/getvoice?mediaid=MzA1']},'live1','https://mp.weixin.qq.com/s/live1','ua');
+    assert.deepEqual(wxLive._linkharbor_assets.map(a=>[a.kind,a.ext]),[['image','jpg'],['live_video','mp4']]);
+    assert.equal(wxLive.formats[0].ext,'mp3');assert.equal(wxLive.formats[0].vcodec,'none');
+    assert.throws(()=>wx.articleInfo({title:'视频号',images:[],videos:[],audios:[],hasFinderCard:true},'f1','https://mp.weixin.qq.com/s/f1','ua'),/微信视频号/);
     const state=vm.runInNewContext(ks.adapter.expression('a'),{location:{href:'https://www.kuaishou.com/short-video/a'},window:{INIT_STATE:{photo:{id:'a',photoUrl:'test'}}},document:{body:{},querySelectorAll:()=>[]}});
     assert.equal(state.item.id,'a');
 });
