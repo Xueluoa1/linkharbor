@@ -413,6 +413,8 @@ namespace LinkHarbor
             bool browserOnlyProfile=platform=="X" || (platform=="Instagram" && new Uri(url).AbsolutePath.Trim('/').Contains("/"));
             using(var copy=new CookieCopy(url,sources))
             {
+                if(platform=="微信公众号")
+                    return AuthorCatalog.FromBrowserJson(await RunPage("wechat-author.cjs",url,effective,copy.Path,token,limit).ConfigureAwait(false),url,limit);
                 if(browserOnlyProfile || (Arguments.IsDomestic(url) && (!bili || Arguments.IsShortShareUrl(url))))
                     return AuthorCatalog.FromBrowserJson(await RunPage("author-works.cjs",url,effective,copy.Path,token,limit,manualVerification).ConfigureAwait(false),url,limit);
                 try

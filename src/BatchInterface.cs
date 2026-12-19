@@ -131,6 +131,19 @@ namespace LinkHarbor
         {
             ClearBatch();log.Clear();
             var links=Arguments.SplitLinks(url.Text);parsedInput=url.Text;
+            if(!diagnostics && links.Count==1 && !Arguments.IsAuthorUrl(links[0]))
+            {
+                Uri wxUri;
+                if(Uri.TryCreate(links[0],UriKind.Absolute,out wxUri) && Arguments.HostMatches(wxUri.Host,"mp.weixin.qq.com") &&
+                    wxUri.AbsolutePath.StartsWith("/s",StringComparison.OrdinalIgnoreCase))
+                {
+                    var choice=MessageBox.Show(this,
+                        "检测到微信公众号文章链接：\r\n\r\n• 点击【是】：获取该公众号全部历史文章（需已通过“网页登录授权 → 微信公众号”扫码登录）\r\n• 点击【否】：仅解析并下载当前这一篇文章",
+                        "微信公众号解析方式",MessageBoxButtons.YesNoCancel,MessageBoxIcon.Question);
+                    if(choice==DialogResult.Cancel){SetStatus("已取消","可以重新输入链接或解析。");return;}
+                    if(choice==DialogResult.Yes)links[0]=links[0].Split('#')[0]+"#author";
+                }
+            }
             if(links.Count==1 && (Arguments.IsAuthorUrl(links[0]) || Arguments.IsShortShareUrl(links[0])))
             {
                 var runner=new BatchRunner(engine);

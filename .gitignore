@@ -7,6 +7,7 @@
 !/tools/kuaishou.cjs
 !/tools/weibo.cjs
 !/tools/wechat.cjs
+!/tools/wechat-author.cjs
 !/tools/gallery-sites.cjs
 !/tools/media-assets.cjs
 !/tools/asset-transfer.cjs

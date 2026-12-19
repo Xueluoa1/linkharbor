@@ -662,6 +662,7 @@ namespace LinkHarbor
             if(HostMatches(host,"xiaohongshu.com","xhslink.com"))return "小红书";
             if(HostMatches(host,"kuaishou.com","chenzhongtech.com"))return "快手";
             if(HostMatches(host,"weibo.com","weibo.cn","t.cn"))return "微博";
+            if(HostMatches(host,"mp.weixin.qq.com"))return "微信公众号";
             if(HostMatches(host,"tiktok.com"))return "TikTok";
             if(HostMatches(host,"x.com","twitter.com"))return "X";
             if(HostMatches(host,"instagram.com"))return "Instagram";
@@ -692,6 +693,8 @@ namespace LinkHarbor
                 case "TikTok":return Regex.IsMatch(path,@"^/@[\w.-]+$");
                 case "X":return Regex.IsMatch(path,@"^/[a-zA-Z0-9_]{1,15}(?:/(?:media|with_replies|highlights))?$",RegexOptions.IgnoreCase) && !Regex.IsMatch(path,@"^/(?:i|home|explore|search|settings|login|logout|signup|account|messages|notifications|compose|intent|share|tos|privacy|about|help|jobs|download|hashtag|lists|bookmarks|communities|premium|grok)(?:/|$)",RegexOptions.IgnoreCase);
                 case "Instagram":return Regex.IsMatch(path,@"^/[\w.]+(?:/(?:reels|tagged|channel))?$",RegexOptions.IgnoreCase) && !Regex.IsMatch(path,@"^/(?:p|reel|reels|stories|explore|accounts|direct|about|developer|developers|directory|legal|privacy|api|web|challenge|emails|terms|press|static)(?:/|$)",RegexOptions.IgnoreCase);
+                case "微信公众号":return Regex.IsMatch(path,@"^/mp/(?:appmsgalbum|profile_ext)$",RegexOptions.IgnoreCase) ||
+                    (path.StartsWith("/s",StringComparison.OrdinalIgnoreCase) && uri.Fragment.Equals("#author",StringComparison.OrdinalIgnoreCase));
                 default:return false;
             }
         }
@@ -871,7 +874,7 @@ namespace LinkHarbor
         public Engine(string toolsPath) { ToolsPath = toolsPath; }
         public void Check()
         {
-            foreach (string file in new[] { "yt-dlp.exe", "node.exe", "ffmpeg.exe", "ffprobe.exe", "douyin.cjs", "xiaohongshu.cjs", "browser-media.cjs", "media-assets.cjs", "kuaishou.cjs", "weibo.cjs", "wechat.cjs", "gallery-sites.cjs", "asset-transfer.cjs", "author-works.cjs", "catalog-plugins/linkharbor/yt_dlp_plugins/extractor/bilibili_titles.py" })
+            foreach (string file in new[] { "yt-dlp.exe", "node.exe", "ffmpeg.exe", "ffprobe.exe", "douyin.cjs", "xiaohongshu.cjs", "browser-media.cjs", "media-assets.cjs", "kuaishou.cjs", "weibo.cjs", "wechat.cjs", "wechat-author.cjs", "gallery-sites.cjs", "asset-transfer.cjs", "author-works.cjs", "catalog-plugins/linkharbor/yt_dlp_plugins/extractor/bilibili_titles.py" })
                 if (!File.Exists(Path.Combine(ToolsPath, file))) throw new FileNotFoundException("缺少组件 tools\\" + file + "。请保留整个工具文件夹，不要单独移动启动程序。");
         }
         public Task<RunResult> Run(List<string> args, CancellationToken token, Action<string> onLine, bool capture)

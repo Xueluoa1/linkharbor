@@ -351,7 +351,7 @@ namespace LinkHarbor
             manage.Click+=(s,e)=>{using(var dialog=CreateCookieManager())dialog.ShowDialog(this);};
             loginButton=ButtonAt(networkCard,"网页登录授权",0,12,106,32,false);
             var sites=new ContextMenuStrip();
-            foreach(string name in new[]{"抖音","小红书","快手","微博","哔哩哔哩"})
+            foreach(string name in new[]{"抖音","小红书","快手","微博","哔哩哔哩","微信公众号"})
             {
                 string site=name;
                 sites.Items.Add(name,null,(s,e)=>StartOperation(token=>AuthorizeSite(site),isAuthorization:true));
@@ -401,7 +401,8 @@ namespace LinkHarbor
         {
             bool bilibili=site=="哔哩哔哩";
             string url=new Dictionary<string,string>{{"抖音","https://www.douyin.com/"},{"小红书","https://www.xiaohongshu.com/"},
-                {"快手","https://www.kuaishou.com/"},{"微博","https://weibo.com/"},{"哔哩哔哩","https://www.bilibili.com/"}}[site];
+                {"快手","https://www.kuaishou.com/"},{"微博","https://weibo.com/"},{"哔哩哔哩","https://www.bilibili.com/"},
+                {"微信公众号","https://mp.weixin.qq.com/"}}[site];
             try
             {
                 using(AppPaths.LockBrowserProfile())

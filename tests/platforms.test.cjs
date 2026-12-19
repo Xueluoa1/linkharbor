@@ -588,6 +588,11 @@ test('Kuaishou and Weibo map representations and original photos',()=>{
     assert.deepEqual(wxLive._linkharbor_assets.map(a=>[a.kind,a.ext]),[['image','jpg'],['live_video','mp4']]);
     assert.equal(wxLive.formats[0].ext,'mp3');assert.equal(wxLive.formats[0].vcodec,'none');
     assert.throws(()=>wx.articleInfo({title:'视频号',images:[],videos:[],audios:[],hasFinderCard:true},'f1','https://mp.weixin.qq.com/s/f1','ua'),/微信视频号/);
+    const wxAuthor=require('../tools/wechat-author.cjs');
+    const a1=wxAuthor.mapAlbumArticle({title:'合集文章1',url:'http://mp.weixin.qq.com/s?__biz=MzA=&amp;mid=1&amp;idx=1&amp;sn=abc123',create_time:1700000000,msgid:'1',itemidx:'1'});
+    assert.equal(a1.id,'abc123');assert.equal(a1.url,'https://mp.weixin.qq.com/s?__biz=MzA=&mid=1&idx=1&sn=abc123');assert.equal(a1.publishDate,'2023-11-15');
+    const m1=wxAuthor.mapMpArticle({aid:'9_1',title:'后台视频文章',link:'https://mp.weixin.qq.com/s/vidSlug01',create_time:1700000000,item_show_type:5});
+    assert.equal(m1.id,'vidSlug01');assert.equal(m1.kind,'video');assert.equal(m1.publishDate,'2023-11-15');
     const state=vm.runInNewContext(ks.adapter.expression('a'),{location:{href:'https://www.kuaishou.com/short-video/a'},window:{INIT_STATE:{photo:{id:'a',photoUrl:'test'}}},document:{body:{},querySelectorAll:()=>[]}});
     assert.equal(state.item.id,'a');
 });
