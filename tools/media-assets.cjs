@@ -6,6 +6,7 @@ const networks={
     xiaohongshu:['xhscdn.com','xiaohongshu.com','xhsimg.com'],
     kuaishou:['kwimgs.com','yximgs.com','kuaishou.com','chenzhongtech.com'],
     weibo:['weibocdn.com','sinaimg.cn','weibo.com','weibo.cn'],
+    wechat:['qq.com','qpic.cn','qlogo.cn','gtimg.cn','weixin.qq.com'],
     bilibili:['hdslb.com','bilivideo.com','bilivideo.cn','bilibili.com'],
     tiktok:['tiktokcdn.com','tiktokcdn-us.com','tiktokcdn-eu.com','tiktok.com','tiktokv.com','muscdn.com','byteoversea.com','ibytedtos.com'],
     twitter:['pbs.twimg.com','video.twimg.com'],
@@ -25,7 +26,10 @@ function firstUrl(values,domains,upgrade=false){
 function asset(list,index,kind,values,domains){
     const url=firstUrl(values,domains,true);
     if(!url || list.some(a=>a.index===index && a.kind===kind))return;
-    const ext=kind==='live_video'?'mp4':(new URL(url).pathname.match(/\.(jpe?g|webp|png|avif|heic|gif)(?:$|[!@])/i)?.[1]||'jpg').toLowerCase().replace('jpeg','jpg');
+    const parsed=new URL(url);
+    const fmt=parsed.pathname.match(/\.(jpe?g|webp|png|avif|heic|gif)(?:$|[!@])/i)?.[1] ||
+        (parsed.searchParams.get('wx_fmt')||'').match(/^(jpe?g|webp|png|avif|heic|gif)$/i)?.[1] || 'jpg';
+    const ext=kind==='live_video'?'mp4':fmt.toLowerCase().replace('jpeg','jpg');
     list.push({index,kind,url,ext});
 }
 function owns(raw,domains){

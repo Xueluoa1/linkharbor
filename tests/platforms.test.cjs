@@ -576,6 +576,14 @@ test('Kuaishou and Weibo map representations and original photos',()=>{
     const xTextOnly=authors.extract('twitter',{data:{entries:[{entryId:'tweet-1',content:{itemContent:{}}}]}},'ua','nasa');
     assert.equal(xTextOnly.items.length,0);assert.equal(xTextOnly.progressed,true);
     assert.equal(authors.linkItem('twitter',{url:'https://x.com/nasa/status/999',title:'Launch',publishDate:'2026-05-01T12:00:00.000Z'}).publishDate,'2026-05-01');
+    const wx=require('../tools/wechat.cjs');
+    assert.equal(wx.articleId('https://mp.weixin.qq.com/s/AbCdEf123456'),'AbCdEf123456');
+    assert.equal(wx.articleId('https://mp.weixin.qq.com/s?__biz=MzA=&mid=100&idx=2&sn=xyz99'),'xyz99');
+    assert.equal(wx.cleanImageUrl('http://mmbiz.qpic.cn/mmbiz_png/abc/640?wx_fmt=png&tp=webp'),'https://mmbiz.qpic.cn/mmbiz_png/abc/640?wx_fmt=png');
+    const wxVid=wx.articleInfo({title:'公众号视频',author:'测试公众号',publishDate:1700000000,images:[],videos:[{duration:30,streams:[{url:'https://mpvideo.qpic.cn/v1.mp4',height:1080,filesize:12000000}]}]},'AbCdEf123456','https://mp.weixin.qq.com/s/AbCdEf123456','ua');
+    assert.equal(wxVid.formats[0].height,1080);assert.equal(wxVid.uploader,'测试公众号');assert.equal(wxVid._linkharbor_assets.length,0);
+    const wxMix=wx.articleInfo({title:'公众号图文视频',author:'测试公众号',publishDate:'2026-12-18',images:['https://mmbiz.qpic.cn/mmbiz_png/a/640?wx_fmt=png'],videos:[{streams:[{url:'https://mpvideo.qpic.cn/v2.mp4',height:720}]}]},'xyz99','https://mp.weixin.qq.com/s/xyz99','ua');
+    assert.deepEqual(wxMix._linkharbor_assets.map(a=>[a.kind,a.ext]),[['live_video','mp4'],['image','png']]);
     const state=vm.runInNewContext(ks.adapter.expression('a'),{location:{href:'https://www.kuaishou.com/short-video/a'},window:{INIT_STATE:{photo:{id:'a',photoUrl:'test'}}},document:{body:{},querySelectorAll:()=>[]}});
     assert.equal(state.item.id,'a');
 });

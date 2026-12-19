@@ -58,13 +58,14 @@ function weiboText(html) {
 // Only use this map to label a work already listed on the profile.
 function feedMeta(site,data) {
     const meta=new Map();
-    const put=(id,title,publishDate='',duration=0)=>{
-        if(!id || (!title && !publishDate && !duration))return;
+    const put=(id,title,publishDate='',duration=0,authorName='')=>{
+        if(!id || (!title && !publishDate && !duration && !authorName))return;
         const key=String(id),prev=meta.get(key)||{};
         meta.set(key,{
             title:prev.title||title||'',
             publishDate:prev.publishDate||publishDate||'',
-            duration:prev.duration||duration||0
+            duration:prev.duration||duration||0,
+            authorName:prev.authorName||authorName||''
         });
     };
     let records;
@@ -74,7 +75,8 @@ function feedMeta(site,data) {
             const id=r.shortcode||r.code;
             const title=workTitle(id,r.title,r.caption?.text,r.edge_media_to_caption?.edges?.[0]?.node?.text);
             const date=formatDate(r.taken_at||r.taken_at_timestamp||r.caption?.created_at);
-            put(id,title,date,seconds(r.video_duration));
+            const fullName=caption(r.user?.full_name||r.owner?.full_name||'');
+            put(id,title,date,seconds(r.video_duration),fullName);
         }
     }else if(site==='twitter'){
         records=findObjects(data,r=>r.rest_id && (r.note_tweet||r.legacy?.full_text));
@@ -86,7 +88,7 @@ function feedMeta(site,data) {
         for(const r of data?.itemList||[]){
             if(!r?.id)continue;
             const title=workTitle(r.id,r.imagePost?.title,r.desc);
-            put(r.id,title,formatDate(r.createTime),seconds(r.video?.duration));
+            put(r.id,title,formatDate(r.createTime),seconds(r.video?.duration),caption(r.author?.nickname||''));
         }
     }
     return meta;
@@ -175,7 +177,8 @@ function extract(site,data,ua,profileHandle='') {
     case 'douyin':
         rows=d.aweme_list||d.awemeList||[];more=d.has_more??d.hasMore;authorName=rows[0]?.author?.nickname;break;
     case 'xiaohongshu':
-        rows=(d.notes||[]).flat(2);more=d.has_more??d.hasMore;break;
+        rows=(d.notes||[]).flat(2);more=d.has_more??d.hasMore;
+        authorName=rows[0]?.user?.nickname||rows[0]?.noteCard?.user?.nickname||rows[0]?.note_card?.user?.nickname;break;
     case 'kuaishou': {
         const page=d.visionProfilePhotoList||d.profilePhotoList||{};
         rows=page.feeds||page.photos||[];more=page.pcursor==null?undefined:page.pcursor!=='no_more';
@@ -190,7 +193,7 @@ function extract(site,data,ua,profileHandle='') {
         }else if(more==null && d.cardlistInfo && 'since_id' in d.cardlistInfo){
             more=Boolean(d.cardlistInfo.since_id);
         }
-        authorName=d.user?.screen_name||d.userInfo?.screen_name;break;
+        authorName=d.user?.screen_name||d.userInfo?.screen_name||rows[0]?.user?.screen_name||rows[0]?.mblog?.user?.screen_name;break;
     case 'bilibili':
         if(data && (data.code===-403 || data.code===-352 || data.code===-101))
             return {items:[],authorName,ended:true,progressed:false,blocked:true,siteNotice:''};
@@ -353,7 +356,7 @@ function snapshot(site,knownCaptionIds=[],manualProfile='') {
         links.push({url:a.href,title,
             gallery:site==='instagram' && a.pathname.includes('/p/') && !card.querySelector('video,[aria-label="Video"]'),
             duration:card.querySelector('.duration,.bili-video-card__stats__duration')?.textContent});
-        if(links.length>=2400)break;
+        if(links.length>=6000)break;
     }
     const captions=[];
     if(site==='instagram'){
@@ -380,7 +383,23 @@ function snapshot(site,knownCaptionIds=[],manualProfile='') {
     }
     let safePayloads=[];
     try{safePayloads=JSON.parse(JSON.stringify(payloads, (k,v)=>k.startsWith('__v_')?undefined:v));}catch{}
-    return {url:location.href,author:author||document.querySelector('[data-e2e="user-title"],.user-name,.nickname,.nickname-text,header h2,h1')?.textContent,
+    let domAuthor=author;
+    if(!domAuthor && site==='instagram'){
+        const og=document.querySelector?.('meta[property="og:title"]')?.getAttribute('content')||'';
+        const m=og.match(/^(.+?)\s*\(@[\w.]+\)/);
+        if(m && m[1].trim())domAuthor=m[1].trim();
+    }
+    if(!domAuthor && site==='twitter'){
+        const spans=[...(document.querySelectorAll?.('[data-testid="UserName"] span')||[])].map(e=>e.textContent.trim()).filter(s=>s && !s.startsWith('@'));
+        if(spans[0])domAuthor=spans[0];
+    }
+    if(!domAuthor && site==='tiktok'){
+        domAuthor=document.querySelector?.('[data-e2e="user-subtitle"]')?.textContent||'';
+    }
+    if(!domAuthor){
+        domAuthor=document.querySelector?.('#h-name,[data-e2e="user-title"],.user-name,.nickname,.nickname-text,header h2,h1')?.textContent||'';
+    }
+    return {url:location.href,author:domAuthor,
         title:document.title,blocked,links,captions,payloads:safePayloads,end:/没有更多作品|没有更多了|已到底了/.test(text) ||
             Boolean(site==='douyin' && /暂无作品|还没有发布作品|尚未发布作品/.test(text))};
 }
@@ -423,9 +442,9 @@ function advance(site) {
 async function collect(url,root,proxy,cookies,maxItems,manual=false) {
     const site=which(url);
     if(!site)throw Error('无法识别作者主页所属平台。');
-    const limit=Math.max(30,Math.min(600,Math.floor(Number(maxItems)||120)));
+    const limit=Math.max(30,Math.min(3000,Math.floor(Number(maxItems)||120)));
     if(manual && (site!=='douyin' || !profile(site,new URL(url))))throw Error('手动验证需要抖音作者主页链接。');
-    const budget=manual?240000:Math.min(180000,Math.max(38000,20000+limit*240));
+    const budget=manual?240000:Math.min(480000,Math.max(38000,20000+limit*240));
     return withProfile(root,cookies,budget,(exe,profileDir,deadline)=>withBrowser(exe,profileDir,proxy,deadline,
         (command,listen,active)=>collectPage(site,url,cookies,limit,deadline,command,listen,active,delay,manual),manual));
 }
@@ -471,7 +490,10 @@ async function collectPage(site,url,cookies,limit,deadline,command,listen,active
             if(sites[site].captionApi){
                 const entries=feedMeta(site,data);
                 if(entries.size)feedEvents++;
-                for(const [id,entry] of entries)rememberMeta(id,entry);
+                for(const [id,entry] of entries){
+                    rememberMeta(id,entry);
+                    if(!author && entry.authorName)author=entry.authorName;
+                }
             }else{
                 add(extract(site,data,ua,twitterHandle),true,true);
                 if(site==='twitter')for(const [id,entry] of feedMeta(site,data))rememberMeta(id,entry);

@@ -184,7 +184,7 @@ namespace LinkHarbor
             new[]{"bilibili.com","b23.tv"},
             new[]{"douyin.com","iesdouyin.com"},
             new[]{"xiaohongshu.com","xhslink.com"},new[]{"kuaishou.com","chenzhongtech.com"},
-            new[]{"weibo.com","weibo.cn","t.cn"},new[]{"tiktok.com"},new[]{"x.com","twitter.com"},new[]{"instagram.com"}
+            new[]{"weibo.com","weibo.cn","t.cn"},new[]{"weixin.qq.com","qq.com"},new[]{"tiktok.com"},new[]{"x.com","twitter.com"},new[]{"instagram.com"}
         };
         sealed class Row
         {
@@ -297,6 +297,7 @@ namespace LinkHarbor
             if(Arguments.HostMatches(uri.Host,"xiaohongshu.com","xhslink.com"))return "xiaohongshu.cjs";
             if(Arguments.HostMatches(uri.Host,"kuaishou.com","chenzhongtech.com"))return "kuaishou.cjs";
             if(Arguments.HostMatches(uri.Host,"weibo.com","weibo.cn","t.cn"))return "weibo.cjs";
+            if(Arguments.HostMatches(uri.Host,"mp.weixin.qq.com"))return "wechat.cjs";
             if(Arguments.HostMatches(uri.Host,"bilibili.com") && (uri.Host=="t.bilibili.com" ||
                 Regex.IsMatch(uri.AbsolutePath,@"^/(?:opus/\d+|read/cv\d+)(?:/|$)")))return "gallery-sites.cjs";
             return null;
@@ -403,7 +404,7 @@ namespace LinkHarbor
         {
             string url=Arguments.NormalizeAuthorUrl(link);
             if(!Arguments.IsAuthorUrl(url) && !Arguments.IsShortShareUrl(url))return null;
-            int limit=Math.Max(30,Math.Min(600,maxItems));
+            int limit=Math.Max(30,Math.Min(3000,maxItems));
             var sources=await Task.Run(()=>SiteCookieFile.Load(cookieFiles),token).ConfigureAwait(false);
             string effective=Arguments.EffectiveProxy(url,proxy,bypassDomestic);
             string platform=Arguments.AuthorPlatform(url);
@@ -598,17 +599,24 @@ namespace LinkHarbor
             },token);
         }
         internal const int MaxAuthorDirectoryLength=180;
-        internal static string AuthorFolder(string baseFolder,string author)
+        internal static string PreviewAuthorFolder(string baseFolder,string author)
         {
-            if(String.IsNullOrWhiteSpace(baseFolder) || !Path.IsPathRooted(baseFolder))throw new IOException("请选择完整的保存目录。");
+            if(String.IsNullOrWhiteSpace(baseFolder) || !Path.IsPathRooted(baseFolder))return "";
             string root=Path.GetFullPath(baseFolder).TrimEnd(Path.DirectorySeparatorChar,Path.AltDirectorySeparatorChar);
             int budget=Math.Min(64,MaxAuthorDirectoryLength-root.Length-1);
-            if(budget<1)throw new IOException("保存路径过长，请选用较短的保存目录。");
+            if(budget<1)return "";
             string name=SafeComponent(String.IsNullOrWhiteSpace(author)?"作者":author,budget);
             if(name.Length==0)name="_";
             if(Regex.IsMatch(name,@"^(?:CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(?:COM|LPT)[1-9¹²³]) *(?:\.|$)",RegexOptions.IgnoreCase))
                 name="_"+name.Substring(0,Math.Min(name.Length,Math.Max(0,budget-1))).TrimEnd(' ','.');
-            return CheckedAuthorDirectory(Path.Combine(root,name));
+            return Path.Combine(root,name);
+        }
+        internal static string AuthorFolder(string baseFolder,string author)
+        {
+            if(String.IsNullOrWhiteSpace(baseFolder) || !Path.IsPathRooted(baseFolder))throw new IOException("请选择完整的保存目录。");
+            string target=PreviewAuthorFolder(baseFolder,author);
+            if(target.Length==0)throw new IOException("保存路径过长，请选用较短的保存目录。");
+            return CheckedAuthorDirectory(target);
         }
         internal static string CheckedAuthorDirectory(string path)
         {

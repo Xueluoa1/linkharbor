@@ -169,7 +169,7 @@ namespace LinkHarbor
             if(catalog.Items.Count==0){SetStatus("未找到公开作品",String.IsNullOrEmpty(catalog.Notice)?"请确认主页可访问，并检查账号权限。":catalog.Notice);return;}
             SetStatus("请选择作者作品","在弹窗中选择作品、画质和格式。");
             var current=quality.SelectedItem as Quality;
-            using(var dialog=new AuthorDialog(catalog,mode,videoCodec,current==null?0:current.Height,uiScale,Font,TextFont(17,true),fetch,token))
+            using(var dialog=new AuthorDialog(catalog,mode,videoCodec,current==null?0:current.Height,uiScale,Font,TextFont(17,true),fetch,token,folder.Text))
             {
                 dialog.Icon=Icon;
                 using(token.Register(()=>OnUi(()=>{if(!dialog.IsDisposed)dialog.Close();})))
@@ -178,10 +178,11 @@ namespace LinkHarbor
                 }
                 token.ThrowIfCancellationRequested();
                 var chosen=dialog.SelectedWorks;
-                string destination=dialog.UseSubfolder?BatchRunner.AuthorFolder(folder.Text,catalog.AuthorName):BatchRunner.CheckedAuthorDirectory(folder.Text);
+                string authorTitle=String.IsNullOrWhiteSpace(dialog.ResolvedAuthorName)?"作者":dialog.ResolvedAuthorName;
+                string destination=dialog.UseSubfolder?BatchRunner.AuthorFolder(folder.Text,authorTitle):BatchRunner.CheckedAuthorDirectory(folder.Text);
                 for(int i=0;i<chosen.Count;i++)jobs.Add(BatchJob.FromAuthorWork(i+1,chosen[i]));
                 authorFolder=destination;
-                authorLabel=String.IsNullOrWhiteSpace(catalog.AuthorName)?"作者":catalog.AuthorName;
+                authorLabel=authorTitle;
                 mode.SelectedIndex=dialog.ModeIndex;videoCodec.SelectedIndex=dialog.CodecIndex;
                 quality.Items.Clear();
                 foreach(int h in AuthorDialog.Heights)quality.Items.Add(new Quality{Label=h==0?"最佳可用画质":"最高 "+h+"p",Height=h});

@@ -365,12 +365,24 @@ namespace LinkHarbor
         readonly Dictionary<string,AuthorWorkItem> byKey = new Dictionary<string,AuthorWorkItem>(StringComparer.Ordinal);
         internal readonly List<string> Tabs = new List<string>();
 
+        internal static bool IsLikelyId(string name)
+        {
+            if(String.IsNullOrWhiteSpace(name))return true;
+            string s=name.Trim();
+            if(Regex.IsMatch(s,@"^\d{5,}$"))return true;
+            if(Regex.IsMatch(s,@"^[0-9a-f]{24}$",RegexOptions.IgnoreCase))return true;
+            if(s.StartsWith("MS4w",StringComparison.Ordinal) && s.Length>=24)return true;
+            if(Regex.IsMatch(s,@"^UC[\w-]{20,}$"))return true;
+            if(Regex.IsMatch(s,@"^3x[a-z0-9]{10,}$",RegexOptions.IgnoreCase))return true;
+            return false;
+        }
+
         internal static bool HasAuthorName(string name,string platform)
         {
             if(String.IsNullOrWhiteSpace(name))return false;
             string trimmed=name.Trim();
             return !trimmed.Equals(platform,StringComparison.OrdinalIgnoreCase) &&
-                !new[]{"Instagram","TikTok","X","Twitter","YouTube"}.Any(p=>trimmed.Equals(p,StringComparison.OrdinalIgnoreCase));
+                !new[]{"Instagram","TikTok","X","Twitter","YouTube","作者","的抖音","抖音","小红书","快手","微博","哔哩哔哩"}.Any(p=>trimmed.Equals(p,StringComparison.OrdinalIgnoreCase));
         }
 
         static string FallbackHandle(string url)
@@ -384,8 +396,8 @@ namespace LinkHarbor
         internal void FillMissingTitles(AuthorCatalog page)
         {
             if(page==null || Platform!=page.Platform)return;
-            if(HasAuthorName(page.AuthorName,Platform) && (!HasAuthorName(AuthorName,Platform) ||
-                String.Equals(AuthorName,FallbackHandle(ResolvedUrl),StringComparison.OrdinalIgnoreCase)))
+            if(HasAuthorName(page.AuthorName,Platform) && !IsLikelyId(page.AuthorName) && (!HasAuthorName(AuthorName,Platform) ||
+                IsLikelyId(AuthorName) || String.Equals(AuthorName,FallbackHandle(ResolvedUrl),StringComparison.OrdinalIgnoreCase)))
                 AuthorName=page.AuthorName;
             foreach(var item in page.Items)
             {
@@ -430,9 +442,17 @@ namespace LinkHarbor
         {
             string platform=Arguments.AuthorPlatform(sourceUrl);
             var catalog=new AuthorCatalog{SourceUrl=sourceUrl,ResolvedUrl=sourceUrl,Platform=platform,
-                AuthorName=First(root,"uploader","channel","playlist_uploader","title")};
+                AuthorName=First(root,"uploader","channel","playlist_uploader","creator","title")};
             var landing=First(root,"webpage_url","original_url");
             if(Arguments.IsAuthorUrl(landing))catalog.ResolvedUrl=landing;
+            if(!HasAuthorName(catalog.AuthorName,platform) || IsLikelyId(catalog.AuthorName))
+            {
+                foreach(var entry in Rows(root,"entries"))
+                {
+                    string candidate=First(entry,"uploader","channel","creator","playlist_uploader");
+                    if(HasAuthorName(candidate,platform) && !IsLikelyId(candidate)){catalog.AuthorName=candidate;break;}
+                }
+            }
             if(!HasAuthorName(catalog.AuthorName,platform))
             {
                 string handle=FallbackHandle(catalog.ResolvedUrl);
@@ -708,7 +728,7 @@ namespace LinkHarbor
         {
             Uri uri;
             return Uri.TryCreate(url, UriKind.Absolute, out uri) && HostMatches(uri.Host, "douyin.com","iesdouyin.com",
-                "xiaohongshu.com","xhslink.com","xhscdn.com","bilibili.com","b23.tv","hdslb.com","kuaishou.com","chenzhongtech.com","kwimgs.com","yximgs.com","weibo.com","weibo.cn","weibocdn.com","sinaimg.cn","t.cn");
+                "xiaohongshu.com","xhslink.com","xhscdn.com","bilibili.com","b23.tv","hdslb.com","kuaishou.com","chenzhongtech.com","kwimgs.com","yximgs.com","weibo.com","weibo.cn","weibocdn.com","sinaimg.cn","t.cn","mp.weixin.qq.com","weixin.qq.com","mmbiz.qpic.cn","mmbiz.qlogo.cn","mpvideo.qpic.cn","res.wx.qq.com");
         }
         internal static string ParseSystemProxyServer(string proxyServer, string scheme = "https")
         {
@@ -851,7 +871,7 @@ namespace LinkHarbor
         public Engine(string toolsPath) { ToolsPath = toolsPath; }
         public void Check()
         {
-            foreach (string file in new[] { "yt-dlp.exe", "node.exe", "ffmpeg.exe", "ffprobe.exe", "douyin.cjs", "xiaohongshu.cjs", "browser-media.cjs", "media-assets.cjs", "kuaishou.cjs", "weibo.cjs", "gallery-sites.cjs", "asset-transfer.cjs", "author-works.cjs", "catalog-plugins/linkharbor/yt_dlp_plugins/extractor/bilibili_titles.py" })
+            foreach (string file in new[] { "yt-dlp.exe", "node.exe", "ffmpeg.exe", "ffprobe.exe", "douyin.cjs", "xiaohongshu.cjs", "browser-media.cjs", "media-assets.cjs", "kuaishou.cjs", "weibo.cjs", "wechat.cjs", "gallery-sites.cjs", "asset-transfer.cjs", "author-works.cjs", "catalog-plugins/linkharbor/yt_dlp_plugins/extractor/bilibili_titles.py" })
                 if (!File.Exists(Path.Combine(ToolsPath, file))) throw new FileNotFoundException("缺少组件 tools\\" + file + "。请保留整个工具文件夹，不要单独移动启动程序。");
         }
         public Task<RunResult> Run(List<string> args, CancellationToken token, Action<string> onLine, bool capture)
