@@ -146,6 +146,7 @@ namespace LinkHarbor
     {
         readonly Bitmap artwork;
         Bitmap background;
+        public bool FastResize;
 
         public MeshPanel()
         {
@@ -194,6 +195,14 @@ namespace LinkHarbor
         {
             var dirty=Rectangle.Intersect(ClientRectangle,e.ClipRectangle);
             if(dirty.Width<=0 || dirty.Height<=0)return;
+            if(FastResize)
+            {
+                e.Graphics.InterpolationMode=InterpolationMode.Low;
+                e.Graphics.CompositingQuality=CompositingQuality.HighSpeed;
+                e.Graphics.SmoothingMode=SmoothingMode.HighSpeed;
+                e.Graphics.DrawImage(artwork,ClientRectangle);
+                return;
+            }
             PrepareBackground();
             e.Graphics.DrawImage(background,dirty,dirty,GraphicsUnit.Pixel);
         }

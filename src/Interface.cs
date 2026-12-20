@@ -15,7 +15,7 @@ namespace LinkHarbor
         NotifyIcon trayIcon;
         ContextMenuStrip trayMenu;
         FormWindowState stateBeforeTray=FormWindowState.Normal;
-        bool trayTipShown;
+        bool trayTipShown, liveResizing;
         MeshPanel surface;
         Panel body, topbar, hero;
         Card inputCard, mediaCard, transferCard, saveCard, networkCard;
@@ -198,7 +198,21 @@ namespace LinkHarbor
             Icon=appIcon;
             InitializeTray();
             surface=new MeshPanel{Dock=DockStyle.Fill};Controls.Add(surface);
-            surface.Resize+=(s,e)=>{ApplyCorners();LayoutShell();};
+            surface.Resize+=(s,e)=>{if(!liveResizing)ApplyCorners();LayoutShell();};
+            ResizeBegin+=(s,e)=>{
+                liveResizing=true;
+                if(surface!=null)surface.FastResize=true;
+                var oldForm=Region;if(oldForm!=null){Region=null;oldForm.Dispose();}
+                if(surface!=null){var oldSurf=surface.Region;if(oldSurf!=null){surface.Region=null;oldSurf.Dispose();}}
+            };
+            ResizeEnd+=(s,e)=>{
+                liveResizing=false;
+                if(surface!=null)surface.FastResize=false;
+                ApplyCorners();
+                LayoutShell();
+                LayoutWorkspace();
+                if(surface!=null){surface.PrepareBackground(true);surface.Invalidate(true);}
+            };
 
             topbar=new Panel{BackColor=Color.Transparent};surface.Controls.Add(topbar);
             var logo=ButtonAt(topbar,"",0,0,42,42,false,"link");logo.AccessibleName="拾链首页";logo.Click+=(s,e)=>Navigate("home");
@@ -448,20 +462,25 @@ namespace LinkHarbor
         void LayoutShell()
         {
             if(body==null || WindowState==FormWindowState.Minimized)return;
-            float w=surface.ClientSize.Width/uiScale,h=surface.ClientSize.Height/uiScale;
-            float left=w<900?72:96,right=w<900?14:26;
-            float top=Math.Min(86,62+Math.Max(0,h-480)*.1f),bottom=h<520?4:12;
-            Place(topbar,20,(top-49)/2,w-40,49);
-            Place(body,left,top,w-left-right,h-top-bottom);
-            float railTop=Math.Min(195,(h-288)/2);
-            for(int i=0;i<railActions.Length;i++)Place(railActions[i],20,railTop+52*i,40,40);
-            Place(prefNav,20,h-115,40,40);
-            Place(helpNav,20,h-67,40,40);
+            surface.SuspendLayout();
+            try
+            {
+                float w=surface.ClientSize.Width/uiScale,h=surface.ClientSize.Height/uiScale;
+                float left=w<900?72:96,right=w<900?14:26;
+                float top=Math.Min(86,62+Math.Max(0,h-480)*.1f),bottom=h<520?4:12;
+                Place(topbar,20,(top-49)/2,w-40,49);
+                Place(body,left,top,w-left-right,h-top-bottom);
+                float railTop=Math.Min(195,(h-288)/2);
+                for(int i=0;i<railActions.Length;i++)Place(railActions[i],20,railTop+52*i,40,40);
+                Place(prefNav,20,h-115,40,40);
+                Place(helpNav,20,h-67,40,40);
+            }
+            finally{surface.ResumeLayout(false);}
         }
         void ApplyCorners()
         {
             if(surface==null||Width<1||Height<1)return;
-            try { int pref = WindowState == FormWindowState.Maximized ? 1 : 2; DwmSetWindowAttribute(Handle, 33, ref pref, sizeof(int)); } catch { }
+            try { int pref = 1; DwmSetWindowAttribute(Handle, 33, ref pref, sizeof(int)); } catch { }
             using(var path=Theme.Round(new RectangleF(0,0,Width,Height),S(WindowState==FormWindowState.Maximized?0:30)))
             {var old=Region;Region=new Region(path);if(old!=null)old.Dispose();}
             if(surface.Width>0&&surface.Height>0)using(var path=Theme.Round(new RectangleF(0,0,surface.Width,surface.Height),S(24)))
@@ -470,33 +489,38 @@ namespace LinkHarbor
         void LayoutWorkspace()
         {
             if(localBadge==null)return;
-            float w=body.ClientSize.Width/uiScale,h=body.ClientSize.Height/uiScale;
-            float gap=Math.Max(8,Math.Min(16,(h-280)/20));
-            float footerSpace=h>=450?28:0;
-            const float minInput=84,minMedia=156,minSettings=144;
-            float extra=h-(minInput+minMedia+minSettings+2*gap+footerSpace);
-            float heroSpace=extra>=92?Math.Min(88,extra-48):0;
-            float density=Math.Min(1,Math.Max(0,(extra-heroSpace)/100));
-            float inputHeight=minInput+28*density,mediaHeight=minMedia+44*density,settingsHeight=minSettings+28*density;
-            float start=Math.Max(0,(extra-heroSpace-100*density)/2);
-            hero.Visible=heroSpace>0;
-            if(heroSpace>0)Place(hero,2,start,w-4,heroSpace-6);
-            float y=start+heroSpace;
-            Place(inputCard,0,y,w,inputHeight);
-            y+=inputHeight+gap;
-            float mediaWidth=(w-gap)*.57f;
-            Place(mediaCard,0,y,mediaWidth,mediaHeight);
-            Place(transferCard,mediaWidth+gap,y,w-mediaWidth-gap,mediaHeight);
-            y+=mediaHeight+gap;
-            float networkWidth=Math.Max(398,(w-gap)*.52f),saveWidth=w-gap-networkWidth;
-            Place(saveCard,0,y,saveWidth,settingsHeight);
-            Place(networkCard,saveWidth+gap,y,networkWidth,settingsHeight);
-            footer.Visible=localBadge.Visible=footerSpace>0;
-            if(footerSpace>0)
+            body.SuspendLayout();
+            try
             {
-                y+=settingsHeight+4;
-                Place(footer,2,y,w-200,24);Place(localBadge,w-180,y,180,24);
+                float w=body.ClientSize.Width/uiScale,h=body.ClientSize.Height/uiScale;
+                float gap=Math.Max(8,Math.Min(16,(h-280)/20));
+                float footerSpace=h>=450?28:0;
+                const float minInput=84,minMedia=156,minSettings=144;
+                float extra=h-(minInput+minMedia+minSettings+2*gap+footerSpace);
+                float heroSpace=extra>=92?Math.Min(88,extra-48):0;
+                float density=Math.Min(1,Math.Max(0,(extra-heroSpace)/100));
+                float inputHeight=minInput+28*density,mediaHeight=minMedia+44*density,settingsHeight=minSettings+28*density;
+                float start=Math.Max(0,(extra-heroSpace-100*density)/2);
+                hero.Visible=heroSpace>0;
+                if(heroSpace>0)Place(hero,2,start,w-4,heroSpace-6);
+                float y=start+heroSpace;
+                Place(inputCard,0,y,w,inputHeight);
+                y+=inputHeight+gap;
+                float mediaWidth=(w-gap)*.57f;
+                Place(mediaCard,0,y,mediaWidth,mediaHeight);
+                Place(transferCard,mediaWidth+gap,y,w-mediaWidth-gap,mediaHeight);
+                y+=mediaHeight+gap;
+                float networkWidth=Math.Max(398,(w-gap)*.52f),saveWidth=w-gap-networkWidth;
+                Place(saveCard,0,y,saveWidth,settingsHeight);
+                Place(networkCard,saveWidth+gap,y,networkWidth,settingsHeight);
+                footer.Visible=localBadge.Visible=footerSpace>0;
+                if(footerSpace>0)
+                {
+                    y+=settingsHeight+4;
+                    Place(footer,2,y,w-200,24);Place(localBadge,w-180,y,180,24);
+                }
             }
+            finally{body.ResumeLayout(false);}
         }
         void Navigate(string target)
         {
