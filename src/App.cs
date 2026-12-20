@@ -92,7 +92,7 @@ namespace LinkHarbor
         static readonly Color Ink = Theme.Ink, Muted = Theme.Muted, Blue = Theme.Blue;
         readonly Engine engine;
         readonly string settingsFile;
-        readonly string sessionFile;
+        string sessionFile;
         readonly bool diagnostics;
         TextBox url, folder, proxy, log;
         Label mediaTitle, mediaMeta, status, detail, percent, cookieLabel, modeHint;
@@ -109,7 +109,7 @@ namespace LinkHarbor
         Task activeTask;
         string[] cookieFiles = new string[0];
         string completedFile = "";
-        bool busy, closePending;
+        bool busy, closePending, forceExit;
         readonly List<Control> editable = new List<Control>();
 
         public MainForm(string[] args)
@@ -339,6 +339,9 @@ namespace LinkHarbor
             {
                 preferences.PreferredMode=settings.PreferredMode;
                 preferences.PreferredVideoCodec=settings.PreferredVideoCodec;
+                preferences.CloseToTray=settings.CloseToTray;
+                preferences.SessionDirectory=settings.SessionDirectory??"";
+                sessionFile=AppPaths.ResolveSessionFile(preferences.SessionDirectory);
                 ApplyFormatPreferences(true);
                 ShowCookieBindings(settings.BoundCookieFiles());
             }
@@ -371,7 +374,7 @@ namespace LinkHarbor
             {
                 // Keep proxy credentials in memory.
                 Uri u; string safeProxy = Uri.TryCreate(proxy.Text.Trim(), UriKind.Absolute, out u) && String.IsNullOrEmpty(u.UserInfo) ? proxy.Text.Trim() : "";
-                Settings.Update(settingsFile, s => { s.Folder = folder.Text; s.Proxy = safeProxy; s.BypassProxyForDomestic=bypassDomestic.Checked; });
+                Settings.Update(settingsFile, s => { s.Folder = folder.Text; s.Proxy = safeProxy; s.BypassProxyForDomestic=bypassDomestic.Checked; s.CloseToTray=preferences.CloseToTray; s.SessionDirectory=preferences.SessionDirectory; });
             }
             catch (Exception ex) { AppendLog("设置未能保存：" + ex.Message); }
         }
@@ -452,6 +455,12 @@ namespace LinkHarbor
         void CancelOperation() { if (operation == null) return; cancel.Enabled = false; SetStatus("正在取消…", "正在停止下载及相关处理进程。"); var source = operation; Task.Run(() => { try { source.Cancel(); } catch (ObjectDisposedException) { } }); }
         void HandleClosing(object sender, FormClosingEventArgs e)
         {
+            if (!diagnostics && !forceExit && preferences.CloseToTray && e.CloseReason == CloseReason.UserClosing)
+            {
+                e.Cancel = true;
+                HideToTray();
+                return;
+            }
             if (!busy) { SaveSettings(); return; }
             e.Cancel = true;
             if (closePending) return;

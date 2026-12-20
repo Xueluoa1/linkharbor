@@ -22,6 +22,15 @@ namespace LinkHarbor
         public static bool Installed { get { return File.Exists(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "installed-mode")); } }
         public static string SettingsFile { get { return Path.Combine(Installed ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "LinkHarbor") : AppDomain.CurrentDomain.BaseDirectory, "settings.json"); } }
         public static string SessionFile { get { return Path.Combine(Path.GetDirectoryName(SettingsFile), "session.json"); } }
+        internal static string ResolveSessionFile(string customDirectory)
+        {
+            if (!String.IsNullOrWhiteSpace(customDirectory))
+            {
+                string trimmed = customDirectory.Trim();
+                if (Path.IsPathRooted(trimmed)) return Path.Combine(trimmed, "session.json");
+            }
+            return SessionFile;
+        }
         public static string DefaultDownloads { get { return Path.Combine(Installed ? Environment.GetFolderPath(Environment.SpecialFolder.MyVideos) : AppDomain.CurrentDomain.BaseDirectory, Installed ? "拾链" : "下载"); } }
         public static string BrowserProfilePath { get { return Path.Combine(Installed
             ? Path.GetDirectoryName(SettingsFile)
@@ -54,6 +63,8 @@ namespace LinkHarbor
         public string CookieFile { get; set; }
         public string[] CookieFiles { get; set; }
         public bool BypassProxyForDomestic { get; set; }
+        public bool CloseToTray { get; set; }
+        public string SessionDirectory { get; set; }
         int preferredMode,preferredVideoCodec;
         public int PreferredMode {get{return preferredMode;} set{preferredMode=value>=0 && value<4?value:0;}}
         public int PreferredVideoCodec {get{return preferredVideoCodec;} set{preferredVideoCodec=value>=0 && value<6?value:0;}}
@@ -382,7 +393,7 @@ namespace LinkHarbor
             if(String.IsNullOrWhiteSpace(name))return false;
             string trimmed=name.Trim();
             return !trimmed.Equals(platform,StringComparison.OrdinalIgnoreCase) &&
-                !new[]{"Instagram","TikTok","X","Twitter","YouTube","作者","的抖音","抖音","小红书","快手","微博","哔哩哔哩"}.Any(p=>trimmed.Equals(p,StringComparison.OrdinalIgnoreCase));
+                !new[]{"Instagram","TikTok","X","Twitter","YouTube","的抖音","抖音","小红书","快手","微博","哔哩哔哩"}.Any(p=>trimmed.Equals(p,StringComparison.OrdinalIgnoreCase));
         }
 
         static string FallbackHandle(string url)

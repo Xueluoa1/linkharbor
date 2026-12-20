@@ -21,6 +21,7 @@ namespace LinkHarbor
         DataGridView taskGrid;
         Label taskSummary;
         TextBox taskDetails;
+        ChoiceBox taskFilter,taskSort;
         SoftButton taskCancel,taskOpen,taskRetry,taskClear;
 
         void InitializeTaskUpdates()
@@ -343,7 +344,17 @@ namespace LinkHarbor
         {
             if(taskDialog!=null){taskDialog.Activate();return;}
             taskDialog=new Form{Text="拾链 · 下载任务",ClientSize=new Size(S(920),S(550)),MinimumSize=new Size(S(760),S(460)),AutoScaleMode=AutoScaleMode.None,StartPosition=FormStartPosition.CenterParent,BackColor=Theme.Surface,Font=Font,Icon=Icon};
-            var title=LabelAt(taskDialog,"下载任务",24,20,400,38,20,Ink,true);
+            var title=LabelAt(taskDialog,"下载任务",24,20,260,38,20,Ink,true);
+            taskFilter=ComboAt(taskDialog);
+            taskFilter.Items.AddRange(new object[]{"全部状态","仅失败项","进行中 / 排队","已完成","已取消"});
+            taskFilter.SelectedIndex=0;
+            taskFilter.AccessibleName="任务状态筛选";
+            taskFilter.SelectedIndexChanged+=(s,e)=>RefreshTaskDialog();
+            taskSort=ComboAt(taskDialog);
+            taskSort.Items.AddRange(new object[]{"序号：正序","状态：失败优先","状态：进行中优先","状态：已完成优先","序号：倒序"});
+            taskSort.SelectedIndex=0;
+            taskSort.AccessibleName="任务排序方式";
+            taskSort.SelectedIndexChanged+=(s,e)=>RefreshTaskDialog();
             taskSummary=LabelAt(taskDialog,"",26,65,850,28,9,Muted,false);
             taskGrid=new DataGridView{ReadOnly=true,AllowUserToAddRows=false,AllowUserToDeleteRows=false,AllowUserToResizeRows=false,RowHeadersVisible=false,MultiSelect=false,SelectionMode=DataGridViewSelectionMode.FullRowSelect,AutoGenerateColumns=false,BackgroundColor=Color.White,BorderStyle=BorderStyle.None,CellBorderStyle=DataGridViewCellBorderStyle.SingleHorizontal,ColumnHeadersBorderStyle=DataGridViewHeaderBorderStyle.None,GridColor=Color.FromArgb(236,241,246),EnableHeadersVisualStyles=false,AutoSizeColumnsMode=DataGridViewAutoSizeColumnsMode.Fill,Font=TextFont(9)};
             typeof(DataGridView).InvokeMember("DoubleBuffered",System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.SetProperty,null,taskGrid,new object[]{true});
@@ -354,7 +365,13 @@ namespace LinkHarbor
             string[] headers={"序号","视频 / 链接","状态","进度","速度","当前媒体流","剩余时间"};
             int[] weights={42,235,100,65,90,140,90};
             for(int i=0;i<headers.Length;i++)taskGrid.Columns.Add(new DataGridViewTextBoxColumn{HeaderText=headers[i],FillWeight=weights[i],SortMode=DataGridViewColumnSortMode.NotSortable});
+            taskGrid.Controls.Clear();
             taskDialog.Controls.Add(taskGrid);taskGrid.SelectionChanged+=(s,e)=>RefreshTaskDetails();
+            taskGrid.ColumnHeaderMouseClick+=(s,e)=>{
+                if(taskSort==null)return;
+                if(e.ColumnIndex==0)taskSort.SelectedIndex=taskSort.SelectedIndex==0?4:0;
+                else if(e.ColumnIndex==2)taskSort.SelectedIndex=taskSort.SelectedIndex==1?2:taskSort.SelectedIndex==2?3:1;
+            };
             taskDetails=new TextBox{Multiline=true,ReadOnly=true,WordWrap=true,ScrollBars=ScrollBars.Vertical,BorderStyle=BorderStyle.None,BackColor=Theme.Surface,ForeColor=Muted,Font=TextFont(9)};taskDialog.Controls.Add(taskDetails);
             taskCancel=ButtonAt(taskDialog,"取消全部",24,500,110,36,false);taskCancel.Click+=(s,e)=>CancelOperation();
             taskOpen=ButtonAt(taskDialog,"打开所选文件夹",144,500,164,36,false,"folder");
@@ -390,12 +407,14 @@ namespace LinkHarbor
             Action layout=()=>
             {
                 float w=taskDialog.ClientSize.Width/uiScale,h=taskDialog.ClientSize.Height/uiScale;
+                Place(taskFilter,w-24-156-10-136,22,136,34);
+                Place(taskSort,w-24-156,22,156,34);
                 Place(taskSummary,26,65,w-52,28);Place(taskGrid,24,104,w-48,h-295);Place(taskDetails,26,h-177,w-52,113);
                 Place(taskCancel,24,h-50,110,36);Place(taskOpen,144,h-50,164,36);Place(taskRetry,318,h-50,116,36);Place(taskClear,444,h-50,110,36);Place(close,w-144,h-50,120,36);
             };
             taskDialog.Resize+=(s,e)=>layout();
             taskDialog.FormClosed+=(s,e)=>{
-                taskDialog=null;taskGrid=null;taskDetails=null;taskOpen=null;taskCancel=null;taskRetry=null;taskClear=null;
+                taskDialog=null;taskGrid=null;taskDetails=null;taskFilter=null;taskSort=null;taskOpen=null;taskCancel=null;taskRetry=null;taskClear=null;
                 if(taskNav.Selected){taskNav.Selected=false;homeNav.Selected=true;taskNav.Invalidate();homeNav.Invalidate();}
             };
             var area=Screen.FromControl(this).WorkingArea;
@@ -415,20 +434,93 @@ namespace LinkHarbor
             if(view.State==JobState.Complete)OpenMedia(view.File);
         }
         BatchJob SelectedJob(){return taskGrid==null||taskGrid.CurrentRow==null?null:taskGrid.CurrentRow.Tag as BatchJob;}
+        static int TaskStateRank(JobState state,int sortMode)
+        {
+            if(sortMode==1) // 失败优先
+            {
+                if(state==JobState.Failed)return 0;
+                if(state==JobState.Canceled)return 1;
+                if(state==JobState.Downloading||state==JobState.Processing||state==JobState.Parsing)return 2;
+                if(state==JobState.Queued||state==JobState.Ready||state==JobState.Waiting)return 3;
+                if(state==JobState.Complete)return 4;
+                return 5;
+            }
+            if(sortMode==2) // 进行中优先
+            {
+                if(state==JobState.Downloading||state==JobState.Processing||state==JobState.Parsing)return 0;
+                if(state==JobState.Queued||state==JobState.Ready||state==JobState.Waiting)return 1;
+                if(state==JobState.Failed)return 2;
+                if(state==JobState.Canceled)return 3;
+                if(state==JobState.Complete)return 4;
+                return 5;
+            }
+            if(sortMode==3) // 已完成优先
+            {
+                if(state==JobState.Complete)return 0;
+                if(state==JobState.Downloading||state==JobState.Processing||state==JobState.Parsing)return 1;
+                if(state==JobState.Queued||state==JobState.Ready||state==JobState.Waiting)return 2;
+                if(state==JobState.Failed)return 3;
+                if(state==JobState.Canceled)return 4;
+                return 5;
+            }
+            return 0;
+        }
+        static bool MatchTaskFilter(JobState state,int filterMode)
+        {
+            switch(filterMode)
+            {
+                case 1:return state==JobState.Failed;
+                case 2:return state==JobState.Downloading||state==JobState.Processing||state==JobState.Parsing||state==JobState.Queued||state==JobState.Ready||state==JobState.Waiting;
+                case 3:return state==JobState.Complete;
+                case 4:return state==JobState.Canceled;
+                default:return true;
+            }
+        }
         void RefreshTaskDialog()
         {
             if(taskDialog==null||taskGrid==null||taskDialog.IsDisposed)return;
-            if(taskGrid.Rows.Count!=jobs.Count||(jobs.Count>0&&!Object.ReferenceEquals(taskGrid.Rows[0].Tag,jobs[0])))
-            {taskGrid.Rows.Clear();foreach(var job in jobs){int row=taskGrid.Rows.Add();taskGrid.Rows[row].Tag=job;}}
-            for(int i=0;i<jobs.Count;i++)
+            var pairs=jobs.Select(j=>new{Job=j,View=j.Snapshot()}).ToList();
+            int filterMode=taskFilter==null?0:taskFilter.SelectedIndex;
+            int sortMode=taskSort==null?0:taskSort.SelectedIndex;
+            var visible=pairs.Where(p=>MatchTaskFilter(p.View.State,filterMode));
+            if(sortMode==4)visible=visible.OrderByDescending(p=>p.View.Number);
+            else if(sortMode>=1 && sortMode<=3)visible=visible.OrderBy(p=>TaskStateRank(p.View.State,sortMode)).ThenBy(p=>p.View.Number);
+            else visible=visible.OrderBy(p=>p.View.Number);
+            var ordered=visible.ToList();
+
+            bool sameOrder=taskGrid.Rows.Count==ordered.Count;
+            if(sameOrder)
+                for(int i=0;i<ordered.Count;i++)
+                    if(!Object.ReferenceEquals(taskGrid.Rows[i].Tag,ordered[i].Job)){sameOrder=false;break;}
+            if(!sameOrder)
             {
-                var v=jobs[i].Snapshot();var row=taskGrid.Rows[i];
+                var prevJob=SelectedJob();
+                taskGrid.SuspendLayout();
+                try
+                {
+                    taskGrid.Rows.Clear();
+                    int restoreIndex=-1;
+                    for(int i=0;i<ordered.Count;i++)
+                    {
+                        int row=taskGrid.Rows.Add();
+                        taskGrid.Rows[row].Tag=ordered[i].Job;
+                        if(prevJob!=null && Object.ReferenceEquals(ordered[i].Job,prevJob))restoreIndex=row;
+                    }
+                    if(restoreIndex>=0 && restoreIndex<taskGrid.Rows.Count)
+                        taskGrid.CurrentCell=taskGrid.Rows[restoreIndex].Cells[0];
+                }
+                finally{taskGrid.ResumeLayout();}
+            }
+            for(int i=0;i<ordered.Count;i++)
+            {
+                var v=ordered[i].View;var row=taskGrid.Rows[i];
                 object[] values={v.Number,v.Title,JobStateText(v.State),Math.Floor(v.Progress)+"%",v.Speed>0?SizeText(v.Speed)+"/s":"—",v.Bytes>0?SizeText(v.Bytes)+(v.Total>0?" / "+SizeText(v.Total):""):"—",MediaInfo.FormatDuration(v.Eta)};
                 for(int c=0;c<values.Length;c++)if(!Object.Equals(row.Cells[c].Value,values[c]))row.Cells[c].Value=values[c];
                 row.DefaultCellStyle.ForeColor=v.State==JobState.Failed?Color.FromArgb(180,61,50):Ink;
             }
-            var views=jobs.Select(j=>j.Snapshot()).ToList();
-            taskSummary.Text=jobs.Count==0?"尚无任务。先在主窗口输入链接，再点击“解析链接”。":"共 "+jobs.Count+" 项 · 已完成 "+views.Count(v=>v.State==JobState.Complete)+" 项 · 失败 "+views.Count(v=>v.State==JobState.Failed)+" 项 · 最多 3 项并行；关闭窗口不影响下载";
+            var views=pairs.Select(p=>p.View).ToList();
+            string filterHint=filterMode>0 && ordered.Count!=jobs.Count?" · 当前筛选 "+ordered.Count+" 项":"";
+            taskSummary.Text=jobs.Count==0?"尚无任务。先在主窗口输入链接，再点击“解析链接”。":"共 "+jobs.Count+" 项 · 已完成 "+views.Count(v=>v.State==JobState.Complete)+" 项 · 失败 "+views.Count(v=>v.State==JobState.Failed)+" 项"+filterHint+" · 最多 3 项并行；关闭窗口不影响下载";
             taskRetry.Enabled=!busy && views.Any(v=>v.CanRetry);
             taskClear.Enabled=!busy && jobs.Count>0;
             taskCancel.Enabled=busy&&operation!=null&&!operation.IsCancellationRequested;

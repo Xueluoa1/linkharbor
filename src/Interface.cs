@@ -21,7 +21,7 @@ namespace LinkHarbor
         Card inputCard, mediaCard, transferCard, saveCard, networkCard;
         WorkflowStrip workflow;
         Label footer, localBadge;
-        SoftButton homeNav, taskNav, settingsNav, helpNav;
+        SoftButton homeNav, taskNav, settingsNav, prefNav, helpNav;
         SoftButton[] railActions;
         readonly ToolTip tips = new ToolTip { AutoPopDelay=9000, InitialDelay=450, ReshowDelay=150 };
         [DllImport("user32.dll")] static extern bool ReleaseCapture();
@@ -227,6 +227,7 @@ namespace LinkHarbor
             var folderNav=Rail("folder","打开下载文件夹",299);folderNav.Click+=(s,e)=>OpenFolder();
             settingsNav=Rail("network","网络与登录设置",351);settingsNav.Click+=(s,e)=>Navigate("settings");
             var logNav=Rail("log","查看任务日志",403);logNav.Click+=(s,e)=>ShowLog();
+            prefNav=Rail("gear","程序设置 · 关闭行为、目录与 Cookie",0);prefNav.Click+=(s,e)=>ShowPreferences();
             helpNav=Rail("help","注意 · 支持平台与使用说明",0);helpNav.Click+=(s,e)=>ShowHelp();
             railActions=new[]{homeNav,taskNav,folderNav,settingsNav,logNav};
 
@@ -454,6 +455,7 @@ namespace LinkHarbor
             Place(body,left,top,w-left-right,h-top-bottom);
             float railTop=Math.Min(195,(h-288)/2);
             for(int i=0;i<railActions.Length;i++)Place(railActions[i],20,railTop+52*i,40,40);
+            Place(prefNav,20,h-115,40,40);
             Place(helpNav,20,h-67,40,40);
         }
         void ApplyCorners()
@@ -664,6 +666,91 @@ namespace LinkHarbor
             try{System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(address){UseShellExecute=true});}
             catch(Exception ex){MessageBox.Show(owner,ex.Message,"无法打开链接");}
         }
+        void ShowPreferences()
+        {
+            using(var dialog=CreatePreferencesDialog())dialog.ShowDialog(this);
+        }
+        Form CreatePreferencesDialog()
+        {
+            var dialog=new Form{Text="拾链 " + AppInfo.DisplayVersion + " · 程序设置",ClientSize=new Size(S(640),S(520)),AutoScaleMode=AutoScaleMode.None,StartPosition=FormStartPosition.CenterParent,BackColor=Theme.Surface,Font=Font,Icon=Icon,FormBorderStyle=FormBorderStyle.FixedDialog,MaximizeBox=false,MinimizeBox=false};
+            LabelAt(dialog,"程序设置",28,20,584,36,20,Ink,true);
+
+            var closeCard=MakeCard(dialog);Place(closeCard,28,70,584,88);
+            LabelAt(closeCard,"点击右上角关闭按钮（×）时",18,12,260,24,10.5f,Ink,true);
+            var closeChoice=ComboAt(closeCard);
+            closeChoice.Items.AddRange(new object[]{"直接关闭程序","最小化到系统托盘"});
+            closeChoice.SelectedIndex=preferences.CloseToTray?1:0;
+            Place(closeChoice,340,10,226,34);
+            LabelAt(closeCard,"设为最小化到托盘后，可在托盘右键菜单点击“退出拾链”彻底退出程序。",18,52,548,24,8.5f,Muted,false);
+            closeChoice.SelectedIndexChanged+=(s,e)=>{preferences.CloseToTray=closeChoice.SelectedIndex==1;SaveSettings();};
+
+            var dlCard=MakeCard(dialog);Place(dlCard,28,170,584,92);
+            LabelAt(dlCard,"文件下载位置",18,12,200,24,10.5f,Ink,true);
+            var dlPath=TextAt(dlCard,"",true);dlPath.Text=folder.Text;Place(dlPath.Parent,18,42,356,36);
+            var dlBrowse=ButtonAt(dlCard,"更改位置",384,42,88,36,false);
+            var dlOpen=ButtonAt(dlCard,"打开目录",480,42,88,36,false);
+            dlBrowse.Click+=(s,e)=>{
+                using(var picker=new FolderBrowserDialog{Description="选择默认下载文件夹",SelectedPath=Directory.Exists(folder.Text)?folder.Text:new Settings().Folder})
+                {
+                    if(picker.ShowDialog(dialog)==DialogResult.OK){folder.Text=picker.SelectedPath;dlPath.Text=folder.Text;SaveSettings();}
+                }
+            };
+            dlOpen.Click+=(s,e)=>OpenFolder();
+
+            var cookieCard=MakeCard(dialog);Place(cookieCard,28,274,584,80);
+            LabelAt(cookieCard,"Cookie 列表",18,12,180,24,10.5f,Ink,true);
+            var cookieStatus=LabelAt(cookieCard,"",18,42,320,24,9,Muted,false);
+            Action syncCookieStatus=()=>cookieStatus.Text=cookieFiles.Length==0?"尚未绑定 Cookie 文件":String.Format("已绑定 {0} 个 Cookie 文件（按链接域名自动匹配）",cookieFiles.Length);
+            syncCookieStatus();
+            var manageBtn=ButtonAt(cookieCard,"管理 Cookie…",350,24,112,34,false);
+            var addCookieBtn=ButtonAt(cookieCard,"添加文件",470,24,98,34,false);
+            manageBtn.Click+=(s,e)=>{using(var mgr=CreateCookieManager())mgr.ShowDialog(dialog);syncCookieStatus();};
+            addCookieBtn.Click+=(s,e)=>{PickCookieFiles(dialog);syncCookieStatus();};
+            Action onCookieChanged=()=>syncCookieStatus();
+            CookieBindingsChanged+=onCookieChanged;
+            dialog.Disposed+=(s,e)=>CookieBindingsChanged-=onCookieChanged;
+
+            var sessionCard=MakeCard(dialog);Place(sessionCard,28,366,584,96);
+            LabelAt(sessionCard,"断点续传记录保存位置（session.json）",18,12,380,24,10.5f,Ink,true);
+            var sessionPath=TextAt(sessionCard,"",true);
+            sessionPath.Text=Path.GetDirectoryName(sessionFile);
+            Place(sessionPath.Parent,18,44,274,36);
+            var sesBrowse=ButtonAt(sessionCard,"更改位置",300,44,84,36,false);
+            var sesReset=ButtonAt(sessionCard,"恢复默认",392,44,84,36,false);
+            var sesOpen=ButtonAt(sessionCard,"打开目录",484,44,84,36,false);
+            Action<string> applySessionDir=newDir=>{
+                string oldFile=sessionFile;
+                string newFile=AppPaths.ResolveSessionFile(newDir);
+                if(!String.Equals(oldFile,newFile,StringComparison.OrdinalIgnoreCase) && File.Exists(oldFile))
+                {
+                    try
+                    {
+                        Directory.CreateDirectory(Path.GetDirectoryName(newFile));
+                        File.Copy(oldFile,newFile,true);
+                        File.Delete(oldFile);
+                    }
+                    catch(Exception ex){MessageBox.Show(dialog,"迁移现有续传记录失败："+ex.Message,"程序设置");return;}
+                }
+                preferences.SessionDirectory=newDir??"";
+                sessionFile=newFile;
+                sessionPath.Text=Path.GetDirectoryName(sessionFile);
+                SaveSettings();
+            };
+            sesBrowse.Click+=(s,e)=>{
+                using(var picker=new FolderBrowserDialog{Description="选择续传记录（session.json）保存目录",SelectedPath=Directory.Exists(sessionPath.Text)?sessionPath.Text:Path.GetDirectoryName(AppPaths.SettingsFile)})
+                {
+                    if(picker.ShowDialog(dialog)==DialogResult.OK)applySessionDir(picker.SelectedPath);
+                }
+            };
+            sesReset.Click+=(s,e)=>applySessionDir("");
+            sesOpen.Click+=(s,e)=>{
+                try{Directory.CreateDirectory(sessionPath.Text);System.Diagnostics.Process.Start("explorer.exe",sessionPath.Text);}
+                catch(Exception ex){MessageBox.Show(dialog,ex.Message,"无法打开目录");}
+            };
+
+            var done=ButtonAt(dialog,"完成",482,472,130,36,true);dialog.CancelButton=done;done.Click+=(s,e)=>dialog.Close();
+            return dialog;
+        }
         void ShowHelp(){using(var dialog=CreateUsageHelp())dialog.ShowDialog(this);}
         Form CreateUsageHelp()
         {
@@ -712,7 +799,7 @@ namespace LinkHarbor
             trayMenu=new ContextMenuStrip{Font=TextFont(9)};
             var showItem=new ToolStripMenuItem("显示主窗口",null,(s,e)=>RestoreFromTray()){Font=TextFont(9,true)};
             var tasksItem=new ToolStripMenuItem("打开任务列表",null,(s,e)=>{RestoreFromTray();ShowTasks();});
-            var exitItem=new ToolStripMenuItem("退出拾链",null,(s,e)=>{RestoreFromTray();Close();});
+            var exitItem=new ToolStripMenuItem("退出拾链",null,(s,e)=>{forceExit=true;RestoreFromTray();Close();});
             trayMenu.Items.AddRange(new ToolStripItem[]{showItem,tasksItem,new ToolStripSeparator(),exitItem});
             trayIcon=new NotifyIcon{Icon=appIcon,Text="拾链下载器",ContextMenuStrip=trayMenu,Visible=false};
             trayIcon.MouseClick+=(s,e)=>{if(e.Button==MouseButtons.Left)RestoreFromTray();};
@@ -730,6 +817,7 @@ namespace LinkHarbor
                 trayIcon.ShowBalloonTip(2500,"拾链下载器","已最小化到系统托盘，点击图标可重新打开。",ToolTipIcon.None);
             }
         }
+        [DllImport("user32.dll")] static extern bool RedrawWindow(IntPtr hWnd, IntPtr lprcUpdate, IntPtr hrgnUpdate, uint flags);
         void RestoreFromTray()
         {
             if(IsDisposed)return;
@@ -738,7 +826,19 @@ namespace LinkHarbor
             if(WindowState==FormWindowState.Minimized)WindowState=target;
             Show();
             if(WindowState!=target)WindowState=target;
+            ApplyCorners();
+            LayoutShell();
+            LayoutWorkspace();
+            if(surface!=null)surface.PrepareBackground(true);
             Activate();
+            BeginInvoke((Action)(()=>{
+                if(IsDisposed)return;
+                ApplyCorners();
+                LayoutShell();
+                LayoutWorkspace();
+                if(surface!=null)surface.PrepareBackground(true);
+                RedrawWindow(Handle,IntPtr.Zero,IntPtr.Zero,0x0001|0x0004|0x0080|0x0100|0x0400);
+            }));
         }
         void ToggleMaximize(){WindowState=WindowState==FormWindowState.Maximized?FormWindowState.Normal:FormWindowState.Maximized;}
         Point? dragOrigin;
@@ -757,9 +857,15 @@ namespace LinkHarbor
         {
             if(m.Msg==0x84&&WindowState==FormWindowState.Normal)
             {
-                long packed=m.LParam.ToInt64();Point p=PointToClient(new Point((short)(packed&0xffff),(short)((packed>>16)&0xffff)));int edge=S(8);
+                long packed=m.LParam.ToInt64();Point p=PointToClient(new Point((short)(packed&0xffff),(short)((packed>>16)&0xffff)));
+                int edge=S(10),corner=S(24);
+                bool lc=p.X<corner,rc=p.X>=Width-corner,tc=p.Y<corner,bc=p.Y>=Height-corner;
+                if(tc&&lc){m.Result=(IntPtr)13;return;}
+                if(tc&&rc){m.Result=(IntPtr)14;return;}
+                if(bc&&lc){m.Result=(IntPtr)16;return;}
+                if(bc&&rc){m.Result=(IntPtr)17;return;}
                 bool l=p.X<edge,r=p.X>=Width-edge,t=p.Y<edge,b=p.Y>=Height-edge;
-                if(l||r||t||b){m.Result=(IntPtr)(t?(l?13:r?14:12):b?(l?16:r?17:15):l?10:11);return;}
+                if(l||r||t||b){m.Result=(IntPtr)(t?12:b?15:l?10:11);return;}
             }
             base.WndProc(ref m);
         }

@@ -126,6 +126,17 @@ namespace LinkHarbor
                 else if (name == "restore") { g.DrawRectangle(p,5,9,10,10); g.DrawLines(p,new[]{new PointF(9,7),new PointF(9,5),new PointF(19,5),new PointF(19,15),new PointF(17,15)}); }
                 else if (name == "max") g.DrawRectangle(p,6,6,12,12);
                 else if (name == "help") { g.DrawEllipse(p,3,3,18,18); g.DrawArc(p,9,7,6,6,180,240); g.DrawLine(p,12,12,12,14); g.DrawEllipse(p,11.5f,17,1,1); }
+                else if (name == "gear")
+                {
+                    g.DrawEllipse(p, 8.5f, 8.5f, 7f, 7f);
+                    g.DrawEllipse(p, 5.2f, 5.2f, 13.6f, 13.6f);
+                    for (int i = 0; i < 8; i++)
+                    {
+                        double a = i * Math.PI / 4.0;
+                        g.DrawLine(p, (float)(12 + Math.Cos(a) * 7.2), (float)(12 + Math.Sin(a) * 7.2),
+                            (float)(12 + Math.Cos(a) * 9.8), (float)(12 + Math.Sin(a) * 9.8));
+                    }
+                }
             }
             g.Restore(state);
         }
@@ -142,10 +153,10 @@ namespace LinkHarbor
             using(var stream=typeof(MeshPanel).Assembly.GetManifestResourceStream("LinkHarbor.WorkspaceBackground"))
             using(var source=new Bitmap(stream))artwork=new Bitmap(source);
         }
-        public void PrepareBackground()
+        public void PrepareBackground(bool force = false)
         {
             var size=ClientSize;
-            if(size.Width<=0 || size.Height<=0 || (background!=null && background.Size==size))return;
+            if(size.Width<=0 || size.Height<=0 || (!force && background!=null && background.Size==size))return;
             // A premultiplied bitmap lets GDI+ copy small regions without converting
             // the entire backdrop for each transparent child.
             var next=new Bitmap(size.Width,size.Height,System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
@@ -161,6 +172,23 @@ namespace LinkHarbor
             catch{next.Dispose();throw;}
             if(background!=null)background.Dispose();
             background=next;
+        }
+        protected override void WndProc(ref Message m)
+        {
+            if(m.Msg==0x84)
+            {
+                var form=FindForm();
+                if(form!=null && form.WindowState==FormWindowState.Normal)
+                {
+                    long packed=m.LParam.ToInt64();
+                    Point p=form.PointToClient(new Point((short)(packed&0xffff),(short)((packed>>16)&0xffff)));
+                    int edge=12,corner=28;
+                    bool nearEdge=p.X<edge || p.X>=form.Width-edge || p.Y<edge || p.Y>=form.Height-edge;
+                    bool nearCorner=(p.X<corner || p.X>=form.Width-corner) && (p.Y<corner || p.Y>=form.Height-corner);
+                    if(nearEdge || nearCorner){m.Result=(IntPtr)(-1);return;}
+                }
+            }
+            base.WndProc(ref m);
         }
         protected override void OnPaintBackground(PaintEventArgs e)
         {
