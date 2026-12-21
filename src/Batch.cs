@@ -505,7 +505,7 @@ namespace LinkHarbor
         {
             return DownloadAsync(jobs,folder,proxy,new[]{cookies},mode,height,token,codec,bypassDomestic);
         }
-        internal async Task DownloadAsync(IList<BatchJob> jobs,string folder,string proxy,string[] cookieFiles,string mode,int height,CancellationToken token,string codec="original",bool bypassDomestic=true,bool keepBatchNames=false,IEnumerable<string> existingIdentities=null)
+        internal async Task DownloadAsync(IList<BatchJob> jobs,string folder,string proxy,string[] cookieFiles,string mode,int height,CancellationToken token,string codec="original",bool bypassDomestic=true,bool keepBatchNames=false,IEnumerable<string> existingIdentities=null,int maxConcurrency=3)
         {
             var sources=await Task.Run(()=>SiteCookieFile.Load(cookieFiles),token).ConfigureAwait(false);
             bool video = mode == "video";
@@ -598,7 +598,7 @@ namespace LinkHarbor
                     }
                     job.Complete();
                 }
-            },token);
+            },token,maxConcurrency);
         }
         internal const int MaxAuthorDirectoryLength=180;
         internal static string PreviewAuthorFolder(string baseFolder,string author)
@@ -710,9 +710,10 @@ namespace LinkHarbor
             }
             finally{if(File.Exists(requestFile))File.Delete(requestFile);}
         }
-        static async Task RunLimited(IList<BatchJob> jobs,Func<BatchJob,Task> action,CancellationToken token)
+        static async Task RunLimited(IList<BatchJob> jobs,Func<BatchJob,Task> action,CancellationToken token,int maxConcurrency=ParallelLimit)
         {
-            using(var slots=new SemaphoreSlim(ParallelLimit))
+            int slotsCount=Math.Max(1,Math.Min(10,maxConcurrency));
+            using(var slots=new SemaphoreSlim(slotsCount))
             {
                 await Task.WhenAll(jobs.Select(async job=>
                 {

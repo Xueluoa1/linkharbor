@@ -341,6 +341,7 @@ namespace LinkHarbor
                 preferences.PreferredVideoCodec=settings.PreferredVideoCodec;
                 preferences.CloseToTray=settings.CloseToTray;
                 preferences.SessionDirectory=settings.SessionDirectory??"";
+                preferences.MaxConcurrency=settings.MaxConcurrency;
                 sessionFile=AppPaths.ResolveSessionFile(preferences.SessionDirectory);
                 ApplyFormatPreferences(true);
                 ShowCookieBindings(settings.BoundCookieFiles());
@@ -374,7 +375,7 @@ namespace LinkHarbor
             {
                 // Keep proxy credentials in memory.
                 Uri u; string safeProxy = Uri.TryCreate(proxy.Text.Trim(), UriKind.Absolute, out u) && String.IsNullOrEmpty(u.UserInfo) ? proxy.Text.Trim() : "";
-                Settings.Update(settingsFile, s => { s.Folder = folder.Text; s.Proxy = safeProxy; s.BypassProxyForDomestic=bypassDomestic.Checked; s.CloseToTray=preferences.CloseToTray; s.SessionDirectory=preferences.SessionDirectory; });
+                Settings.Update(settingsFile, s => { s.Folder = folder.Text; s.Proxy = safeProxy; s.BypassProxyForDomestic=bypassDomestic.Checked; s.CloseToTray=preferences.CloseToTray; s.SessionDirectory=preferences.SessionDirectory; s.MaxConcurrency=preferences.MaxConcurrency; });
             }
             catch (Exception ex) { AppendLog("设置未能保存：" + ex.Message); }
         }

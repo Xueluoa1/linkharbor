@@ -65,6 +65,8 @@ namespace LinkHarbor
         public bool BypassProxyForDomestic { get; set; }
         public bool CloseToTray { get; set; }
         public string SessionDirectory { get; set; }
+        int maxConcurrency = 3;
+        public int MaxConcurrency { get { return maxConcurrency; } set { maxConcurrency = value >= 1 && value <= 10 ? value : 3; } }
         int preferredMode,preferredVideoCodec;
         public int PreferredMode {get{return preferredMode;} set{preferredMode=value>=0 && value<4?value:0;}}
         public int PreferredVideoCodec {get{return preferredVideoCodec;} set{preferredVideoCodec=value>=0 && value<6?value:0;}}

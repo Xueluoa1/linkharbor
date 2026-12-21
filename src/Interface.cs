@@ -687,23 +687,38 @@ namespace LinkHarbor
         }
         Form CreatePreferencesDialog()
         {
-            var dialog=new Form{Text="拾链 " + AppInfo.DisplayVersion + " · 程序设置",ClientSize=new Size(S(640),S(520)),AutoScaleMode=AutoScaleMode.None,StartPosition=FormStartPosition.CenterParent,BackColor=Theme.Surface,Font=Font,Icon=Icon,FormBorderStyle=FormBorderStyle.FixedDialog,MaximizeBox=false,MinimizeBox=false};
-            LabelAt(dialog,"程序设置",28,20,584,36,20,Ink,true);
+            var dialog=new Form{Text="拾链 " + AppInfo.DisplayVersion + " · 程序设置",ClientSize=new Size(S(640),S(608)),AutoScaleMode=AutoScaleMode.None,StartPosition=FormStartPosition.CenterParent,BackColor=Theme.Surface,Font=Font,Icon=Icon,FormBorderStyle=FormBorderStyle.FixedDialog,MaximizeBox=false,MinimizeBox=false};
+            LabelAt(dialog,"程序设置",28,16,584,34,20,Ink,true);
 
-            var closeCard=MakeCard(dialog);Place(closeCard,28,70,584,88);
+            var closeCard=MakeCard(dialog);Place(closeCard,28,58,584,82);
             LabelAt(closeCard,"点击右上角关闭按钮（×）时",18,12,260,24,10.5f,Ink,true);
             var closeChoice=ComboAt(closeCard);
             closeChoice.Items.AddRange(new object[]{"直接关闭程序","最小化到系统托盘"});
             closeChoice.SelectedIndex=preferences.CloseToTray?1:0;
             Place(closeChoice,340,10,226,34);
-            LabelAt(closeCard,"设为最小化到托盘后，可在托盘右键菜单点击“退出拾链”彻底退出程序。",18,52,548,24,8.5f,Muted,false);
+            LabelAt(closeCard,"设为最小化到托盘后，可在托盘右键菜单点击“退出拾链”彻底退出程序。",18,50,548,22,8.5f,Muted,false);
             closeChoice.SelectedIndexChanged+=(s,e)=>{preferences.CloseToTray=closeChoice.SelectedIndex==1;SaveSettings();};
 
-            var dlCard=MakeCard(dialog);Place(dlCard,28,170,584,92);
-            LabelAt(dlCard,"文件下载位置",18,12,200,24,10.5f,Ink,true);
-            var dlPath=TextAt(dlCard,"",true);dlPath.Text=folder.Text;Place(dlPath.Parent,18,42,356,36);
-            var dlBrowse=ButtonAt(dlCard,"更改位置",384,42,88,36,false);
-            var dlOpen=ButtonAt(dlCard,"打开目录",480,42,88,36,false);
+            var concCard=MakeCard(dialog);Place(concCard,28,150,584,110);
+            LabelAt(concCard,"同时下载任务数量",18,12,220,24,10.5f,Ink,true);
+            var concChoice=ComboAt(concCard);
+            for(int n=1;n<=10;n++)
+                concChoice.Items.Add(n==3?"3 个（默认推荐）":n>=6?n+" 个（高并发 · 易风控）":n+" 个");
+            concChoice.SelectedIndex=Math.Max(0,Math.Min(9,preferences.MaxConcurrency-1));
+            Place(concChoice,340,10,226,34);
+            var concHint=LabelAt(concCard,"默认 3 个最稳妥。6～10 个易触发限流/验证码/Cookie 失效（高风控平台：微博、小红书、B站、Instagram、X、抖音、快手）；低配电脑或开启视频转码时也容易明显卡顿。",18,48,548,54,8.5f,Color.FromArgb(148,86,18),false);
+            concHint.AutoEllipsis=false;
+            concChoice.SelectedIndexChanged+=(s,e)=>{
+                preferences.MaxConcurrency=concChoice.SelectedIndex+1;
+                SaveSettings();
+                RefreshTaskDialog();
+            };
+
+            var dlCard=MakeCard(dialog);Place(dlCard,28,270,584,88);
+            LabelAt(dlCard,"文件下载位置",18,10,200,24,10.5f,Ink,true);
+            var dlPath=TextAt(dlCard,"",true);dlPath.Text=folder.Text;Place(dlPath.Parent,18,40,356,36);
+            var dlBrowse=ButtonAt(dlCard,"更改位置",384,40,88,36,false);
+            var dlOpen=ButtonAt(dlCard,"打开目录",480,40,88,36,false);
             dlBrowse.Click+=(s,e)=>{
                 using(var picker=new FolderBrowserDialog{Description="选择默认下载文件夹",SelectedPath=Directory.Exists(folder.Text)?folder.Text:new Settings().Folder})
                 {
@@ -712,27 +727,27 @@ namespace LinkHarbor
             };
             dlOpen.Click+=(s,e)=>OpenFolder();
 
-            var cookieCard=MakeCard(dialog);Place(cookieCard,28,274,584,80);
-            LabelAt(cookieCard,"Cookie 列表",18,12,180,24,10.5f,Ink,true);
-            var cookieStatus=LabelAt(cookieCard,"",18,42,320,24,9,Muted,false);
+            var cookieCard=MakeCard(dialog);Place(cookieCard,28,368,584,76);
+            LabelAt(cookieCard,"Cookie 列表",18,10,180,24,10.5f,Ink,true);
+            var cookieStatus=LabelAt(cookieCard,"",18,40,320,24,9,Muted,false);
             Action syncCookieStatus=()=>cookieStatus.Text=cookieFiles.Length==0?"尚未绑定 Cookie 文件":String.Format("已绑定 {0} 个 Cookie 文件（按链接域名自动匹配）",cookieFiles.Length);
             syncCookieStatus();
-            var manageBtn=ButtonAt(cookieCard,"管理 Cookie…",350,24,112,34,false);
-            var addCookieBtn=ButtonAt(cookieCard,"添加文件",470,24,98,34,false);
+            var manageBtn=ButtonAt(cookieCard,"管理 Cookie…",350,21,112,34,false);
+            var addCookieBtn=ButtonAt(cookieCard,"添加文件",470,21,98,34,false);
             manageBtn.Click+=(s,e)=>{using(var mgr=CreateCookieManager())mgr.ShowDialog(dialog);syncCookieStatus();};
             addCookieBtn.Click+=(s,e)=>{PickCookieFiles(dialog);syncCookieStatus();};
             Action onCookieChanged=()=>syncCookieStatus();
             CookieBindingsChanged+=onCookieChanged;
             dialog.Disposed+=(s,e)=>CookieBindingsChanged-=onCookieChanged;
 
-            var sessionCard=MakeCard(dialog);Place(sessionCard,28,366,584,96);
-            LabelAt(sessionCard,"断点续传记录保存位置（session.json）",18,12,380,24,10.5f,Ink,true);
+            var sessionCard=MakeCard(dialog);Place(sessionCard,28,454,584,90);
+            LabelAt(sessionCard,"断点续传记录保存位置（session.json）",18,10,380,24,10.5f,Ink,true);
             var sessionPath=TextAt(sessionCard,"",true);
             sessionPath.Text=Path.GetDirectoryName(sessionFile);
-            Place(sessionPath.Parent,18,44,274,36);
-            var sesBrowse=ButtonAt(sessionCard,"更改位置",300,44,84,36,false);
-            var sesReset=ButtonAt(sessionCard,"恢复默认",392,44,84,36,false);
-            var sesOpen=ButtonAt(sessionCard,"打开目录",484,44,84,36,false);
+            Place(sessionPath.Parent,18,42,274,36);
+            var sesBrowse=ButtonAt(sessionCard,"更改位置",300,42,84,36,false);
+            var sesReset=ButtonAt(sessionCard,"恢复默认",392,42,84,36,false);
+            var sesOpen=ButtonAt(sessionCard,"打开目录",484,42,84,36,false);
             Action<string> applySessionDir=newDir=>{
                 string oldFile=sessionFile;
                 string newFile=AppPaths.ResolveSessionFile(newDir);
@@ -763,7 +778,7 @@ namespace LinkHarbor
                 catch(Exception ex){MessageBox.Show(dialog,ex.Message,"无法打开目录");}
             };
 
-            var done=ButtonAt(dialog,"完成",482,472,130,36,true);dialog.CancelButton=done;done.Click+=(s,e)=>dialog.Close();
+            var done=ButtonAt(dialog,"完成",482,556,130,36,true);dialog.CancelButton=done;done.Click+=(s,e)=>dialog.Close();
             return dialog;
         }
         void ShowHelp(){using(var dialog=CreateUsageHelp())dialog.ShowDialog(this);}

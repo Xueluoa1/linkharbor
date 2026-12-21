@@ -203,7 +203,7 @@ namespace LinkHarbor
                 quality.SelectedIndex=Array.IndexOf(AuthorDialog.Heights,dialog.HeightLimit);
             }
             mediaTitle.Text=authorLabel+" · 已选 "+jobs.Count+" 个作品";
-            mediaMeta.Text="最多同时处理 3 个作品，点击左侧下载图标查看详情。";
+            mediaMeta.Text="最多同时处理 "+preferences.MaxConcurrency+" 个作品，点击左侧下载图标查看详情。";
             RefreshTaskDialog();
             await DownloadJobs(jobs,token);
         }
@@ -279,6 +279,23 @@ namespace LinkHarbor
         async Task DownloadJobs(IList<BatchJob> targets,CancellationToken token)
         {
             if((media==null && authorFolder==null && !jobs.Any(j=>j.DeferredParse))||parsedInput!=url.Text)throw new InvalidOperationException("请先解析当前链接。");
+            int concurrency=preferences.MaxConcurrency;
+            if(!diagnostics && concurrency>=6 && targets.Count>1)
+            {
+                var warn=MessageBox.Show(this,
+                    String.Format("当前同时下载数量设置为 {0} 个（6～10 属于高并发范围），可能引发以下问题：\r\n\r\n" +
+                        "• 容易触发平台风控（HTTP 429/403 限流、滑块验证或导致已绑定的 Cookie 提前失效）\r\n" +
+                        "  高风控平台：微博、小红书、B站、Instagram、X（Twitter）、抖音、快手\r\n" +
+                        "• 低配电脑或开启视频转码（H.264/H.265/AV1）时可能出现明显卡顿\r\n" +
+                        "• 走代理下载海外站点时，高并发可能导致代理断连、失败项增多\r\n\r\n" +
+                        "建议日常保持 3～5 个（可在左下角“设置”中修改）。\r\n是否仍按 {0} 个同时下载继续？", concurrency),
+                    "高并发风控与性能提醒", MessageBoxButtons.YesNo, MessageBoxIcon.Warning);
+                if(warn!=DialogResult.Yes)
+                {
+                    SetStatus("已暂停开始下载","可在左下角“设置”中将同时下载数量调低为 3～5 个后再开始。");
+                    return;
+                }
+            }
             string modeName = new[]{"video","audio","mp3","m4a"}[mode.SelectedIndex];
             var q=quality.SelectedItem as Quality;
             batchPhase="download";
@@ -287,7 +304,7 @@ namespace LinkHarbor
             string codec = new[]{"original","h264","h265","mp4-copy","av1-copy","av1"}[videoCodec.SelectedIndex];
             var known=jobs.Except(targets).Where(j=>j.Media!=null && j.Snapshot().State!=JobState.Duplicate).Select(j=>j.Media.Identity).ToList();
             try{await new BatchRunner(engine).DownloadAsync(targets,authorFolder??folder.Text,proxy.Text,cookieFiles,modeName,q==null?0:q.Height,token,codec,bypassDomestic.Checked,
-                jobs.Count(j=>(j.Media!=null||j.DeferredParse) && j.Snapshot().State!=JobState.Duplicate)>1,known);}
+                jobs.Count(j=>(j.Media!=null||j.DeferredParse) && j.Snapshot().State!=JobState.Duplicate)>1,known,concurrency);}
             finally
             {
                 RefreshBatchView();batchPhase="";AppendBatchLogs(targets);ShowDownloadSummary();SaveSession();RefreshTaskDialog();
@@ -520,7 +537,7 @@ namespace LinkHarbor
             }
             var views=pairs.Select(p=>p.View).ToList();
             string filterHint=filterMode>0 && ordered.Count!=jobs.Count?" · 当前筛选 "+ordered.Count+" 项":"";
-            taskSummary.Text=jobs.Count==0?"尚无任务。先在主窗口输入链接，再点击“解析链接”。":"共 "+jobs.Count+" 项 · 已完成 "+views.Count(v=>v.State==JobState.Complete)+" 项 · 失败 "+views.Count(v=>v.State==JobState.Failed)+" 项"+filterHint+" · 最多 3 项并行；关闭窗口不影响下载";
+            taskSummary.Text=jobs.Count==0?"尚无任务。先在主窗口输入链接，再点击“解析链接”。":"共 "+jobs.Count+" 项 · 已完成 "+views.Count(v=>v.State==JobState.Complete)+" 项 · 失败 "+views.Count(v=>v.State==JobState.Failed)+" 项"+filterHint+" · 最多 "+preferences.MaxConcurrency+" 项并行；关闭窗口不影响下载";
             taskRetry.Enabled=!busy && views.Any(v=>v.CanRetry);
             taskClear.Enabled=!busy && jobs.Count>0;
             taskCancel.Enabled=busy&&operation!=null&&!operation.IsCancellationRequested;
