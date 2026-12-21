@@ -26,8 +26,8 @@ namespace LinkHarbor
         {
             g.SmoothingMode = SmoothingMode.AntiAlias;
             g.PixelOffsetMode = PixelOffsetMode.HighQuality;
-            g.CompositingQuality = CompositingQuality.HighQuality;
-            g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+            g.CompositingQuality = CompositingQuality.Default;
+            g.InterpolationMode = InterpolationMode.Bilinear;
         }
         public static void PaintParentBackground(Control control, PaintEventArgs e)
         {
@@ -144,31 +144,39 @@ namespace LinkHarbor
 
     sealed class MeshPanel : Panel
     {
-        readonly Bitmap artwork;
         Bitmap background;
         public bool FastResize;
 
         public MeshPanel()
         {
-            DoubleBuffered = true; ResizeRedraw = true; BackColor = Color.FromArgb(246,248,251);
-            using(var stream=typeof(MeshPanel).Assembly.GetManifestResourceStream("LinkHarbor.WorkspaceBackground"))
-            using(var source=new Bitmap(stream))artwork=new Bitmap(source);
+            DoubleBuffered = true; ResizeRedraw = true; BackColor = Color.FromArgb(244,247,252);
+        }
+        static void DrawBackdrop(Graphics g, Size size, bool fast)
+        {
+            var rect = new Rectangle(Point.Empty, size);
+            using (var grad = new LinearGradientBrush(rect, Color.FromArgb(238, 244, 255), Color.FromArgb(247, 250, 253), 135f))
+            {
+                grad.InterpolationColors = new ColorBlend
+                {
+                    Positions = new[] { 0f, 0.45f, 1f },
+                    Colors = new[] { Color.FromArgb(236, 243, 255), Color.FromArgb(246, 249, 253), Color.FromArgb(239, 245, 254) }
+                };
+                g.FillRectangle(grad, rect);
+            }
+            if (fast) return;
+            Theme.ConfigureQuality(g);
+            Theme.Glow(g, new RectangleF(-size.Width * 0.12f, -size.Height * 0.18f, size.Width * 0.56f, size.Height * 0.62f), Color.FromArgb(72, 198, 220, 255));
+            Theme.Glow(g, new RectangleF(size.Width * 0.56f, -size.Height * 0.14f, size.Width * 0.52f, size.Height * 0.58f), Color.FromArgb(58, 212, 226, 255));
+            Theme.Glow(g, new RectangleF(size.Width * 0.48f, size.Height * 0.55f, size.Width * 0.60f, size.Height * 0.58f), Color.FromArgb(52, 206, 224, 255));
         }
         public void PrepareBackground(bool force = false)
         {
             var size=ClientSize;
             if(size.Width<=0 || size.Height<=0 || (!force && background!=null && background.Size==size))return;
-            // A premultiplied bitmap lets GDI+ copy small regions without converting
-            // the entire backdrop for each transparent child.
             var next=new Bitmap(size.Width,size.Height,System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
             try
             {
-                using(var g=Graphics.FromImage(next))
-                {
-                    Theme.ConfigureQuality(g);
-                    g.Clear(BackColor);
-                    g.DrawImage(artwork,new Rectangle(Point.Empty,size),0,0,artwork.Width,artwork.Height,GraphicsUnit.Pixel);
-                }
+                using(var g=Graphics.FromImage(next))DrawBackdrop(g,size,false);
             }
             catch{next.Dispose();throw;}
             if(background!=null)background.Dispose();
@@ -197,10 +205,7 @@ namespace LinkHarbor
             if(dirty.Width<=0 || dirty.Height<=0)return;
             if(FastResize)
             {
-                e.Graphics.InterpolationMode=InterpolationMode.Low;
-                e.Graphics.CompositingQuality=CompositingQuality.HighSpeed;
-                e.Graphics.SmoothingMode=SmoothingMode.HighSpeed;
-                e.Graphics.DrawImage(artwork,ClientRectangle);
+                DrawBackdrop(e.Graphics,ClientSize,true);
                 return;
             }
             PrepareBackground();
@@ -211,7 +216,6 @@ namespace LinkHarbor
             if(disposing)
             {
                 if(background!=null)background.Dispose();
-                artwork.Dispose();
             }
             base.Dispose(disposing);
         }

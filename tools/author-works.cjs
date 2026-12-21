@@ -356,7 +356,7 @@ function snapshot(site,knownCaptionIds=[],manualProfile='') {
         links.push({url:a.href,title,
             gallery:site==='instagram' && a.pathname.includes('/p/') && !card.querySelector('video,[aria-label="Video"]'),
             duration:card.querySelector('.duration,.bili-video-card__stats__duration')?.textContent});
-        if(links.length>=6000)break;
+        if(links.length>=50000)break;
     }
     const captions=[];
     if(site==='instagram'){
@@ -442,9 +442,10 @@ function advance(site) {
 async function collect(url,root,proxy,cookies,maxItems,manual=false) {
     const site=which(url);
     if(!site)throw Error('无法识别作者主页所属平台。');
-    const limit=Math.max(30,Math.min(3000,Math.floor(Number(maxItems)||120)));
+    const unlimited=String(maxItems)==='0' || String(maxItems||'').toLowerCase()==='all';
+    const limit=unlimited?Number.MAX_SAFE_INTEGER:Math.max(30,Math.floor(Number(maxItems)||120));
     if(manual && (site!=='douyin' || !profile(site,new URL(url))))throw Error('手动验证需要抖音作者主页链接。');
-    const budget=manual?240000:Math.min(480000,Math.max(38000,20000+limit*240));
+    const budget=manual?240000:(unlimited?1800000:Math.min(600000,Math.max(38000,20000+limit*240)));
     return withProfile(root,cookies,budget,(exe,profileDir,deadline)=>withBrowser(exe,profileDir,proxy,deadline,
         (command,listen,active)=>collectPage(site,url,cookies,limit,deadline,command,listen,active,delay,manual),manual));
 }
@@ -455,10 +456,11 @@ async function collectPage(site,url,cookies,limit,deadline,command,listen,active
     const manualProfile=manual?douyinProfile:'';
     let author='',pageTitle='',resolved='',landing='',ended=false,blocked=false,apiBlocked=false,stale=0,previous=0,ua,overflow=false,normalized=false;
     let emptySpaPolls=0,imported=0,sawWorks=false,feedEvents=0,previousFeedEvents=0,inFlightPolls=0,siteNotice='';
+    const metaCap=Math.min(200000,limit>=50000?200000:limit*4);
     function rememberMeta(id,entry){
         if(!entry)return;
-        if(entry.title && (titles.size<limit*4 || items.has(id) || titles.has(id)))titles.set(id,entry.title);
-        if((entry.publishDate || entry.duration) && (metaMap.size<limit*4 || items.has(id) || metaMap.has(id))){
+        if(entry.title && (titles.size<metaCap || items.has(id) || titles.has(id)))titles.set(id,entry.title);
+        if((entry.publishDate || entry.duration) && (metaMap.size<metaCap || items.has(id) || metaMap.has(id))){
             const prev=metaMap.get(id)||{};
             metaMap.set(id,{publishDate:prev.publishDate||entry.publishDate||'',duration:prev.duration||entry.duration||0});
         }

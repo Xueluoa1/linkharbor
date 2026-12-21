@@ -29,16 +29,6 @@ namespace LinkHarbor
         [DllImport("user32.dll")] static extern IntPtr SendMessage(IntPtr hWnd,int msg,IntPtr wParam,IntPtr lParam);
         [DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr hwnd,int attr,ref int value,int size);
         int S(float n){return (int)Math.Round(n*uiScale);}
-        protected override CreateParams CreateParams
-        {
-            get
-            {
-                var parameters=base.CreateParams;
-                // Present the native input fields and painted cards together on their first frame.
-                parameters.ExStyle|=0x02000000; // WS_EX_COMPOSITED
-                return parameters;
-            }
-        }
         void Place(Control c,float x,float y,float w,float h){c.Bounds=Rectangle.FromLTRB(S(x),S(y),S(x+w),S(y+h));}
         readonly Dictionary<Tuple<string,float,bool>,Font> fonts=new Dictionary<Tuple<string,float,bool>,Font>();
         Font TextFont(float size,bool bold=false,string family="Microsoft YaHei UI")
@@ -188,6 +178,7 @@ namespace LinkHarbor
         void BuildInterface()
         {
             using(var g=CreateGraphics())uiScale=g.DpiX/96f;
+            DoubleBuffered=true;
             Text="拾链 " + AppInfo.DisplayVersion + " · 视频解析下载";Font=TextFont(10);ForeColor=Ink;BackColor=Color.FromArgb(170,188,224);
             KeyPreview=true;FormBorderStyle=FormBorderStyle.None;AutoScaleMode=AutoScaleMode.None;Padding=new Padding(S(6));
             MinimumSize=new Size(S(760),S(480));ClientSize=new Size(S(1180),S(748));StartPosition=FormStartPosition.CenterScreen;

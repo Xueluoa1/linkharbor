@@ -245,10 +245,12 @@ async function collectByMpBackend(rawUrl, u, limit, deadline, command, active) {
 
 async function collectWechatAuthor(url, root, proxy = '', cookies = '', maxItems = 120) {
     const u = new URL(url);
-    const limit = Math.max(30, Math.min(3000, Math.floor(Number(maxItems) || 120)));
+    const unlimited = String(maxItems) === '0' || String(maxItems || '').toLowerCase() === 'all';
+    const limit = unlimited ? Number.MAX_SAFE_INTEGER : Math.max(30, Math.floor(Number(maxItems) || 120));
     const isAlbum = /\/mp\/appmsgalbum/i.test(u.pathname);
-    const budget = isAlbum ? Math.min(240000, Math.max(45000, 20000 + limit * 200))
-        : Math.min(480000, Math.max(60000, 25000 + Math.ceil(limit / 5) * 1400));
+    const budget = unlimited ? 1800000
+        : (isAlbum ? Math.min(360000, Math.max(45000, 20000 + limit * 200))
+        : Math.min(600000, Math.max(60000, 25000 + Math.ceil(limit / 5) * 1400)));
 
     return withProfile(root, cookies, budget, (exe, profileDir, deadline) =>
         withBrowser(exe, profileDir, proxy, deadline, async (command, listen, active) => {

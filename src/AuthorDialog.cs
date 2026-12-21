@@ -40,8 +40,6 @@ namespace LinkHarbor
         static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, string lParam);
 
         internal static readonly int[] Heights = { 0, 2160, 1440, 1080, 720, 480 };
-        internal const int MaxLimit = 3000;
-        static readonly int[] LoadSteps = { 120, 300, 600, 1200, 2000, 3000 };
         static readonly Regex BracketId = new Regex(@"\[([A-Za-z0-9_-]{3,})\]");
         readonly List<AuthorWorkItem> items = new List<AuthorWorkItem>();
         readonly Dictionary<string, AuthorWorkItem> known = new Dictionary<string, AuthorWorkItem>(StringComparer.Ordinal);
@@ -58,7 +56,7 @@ namespace LinkHarbor
         readonly Card listCard = new Card { Radius = 20, FillColor = Color.White };
         readonly DataGridView grid = new DataGridView();
         readonly Panel listDivider = new Panel { BackColor = Theme.Border };
-        readonly SoftButton more = new SoftButton(), all = new SoftButton(), selectNew = new SoftButton(), invert = new SoftButton(), clear = new SoftButton(), start = new SoftButton(), cancel = new SoftButton();
+        readonly SoftButton more = new SoftButton(), loadAll = new SoftButton(), all = new SoftButton(), selectNew = new SoftButton(), invert = new SoftButton(), clear = new SoftButton(), start = new SoftButton(), cancel = new SoftButton();
         readonly CheckBox subfolder = new CheckBox();
         readonly Card actionCard = new Card { Radius = 20, FillColor = Color.White };
         readonly Label[] formatLabels = { new Label(), new Label(), new Label() };
@@ -149,8 +147,10 @@ namespace LinkHarbor
 
             more.Text = "加载更多";
             more.Font = font;
+            loadAll.Text = "加载全部";
+            loadAll.Font = font;
 
-            toolbarCard.Controls.AddRange(new Control[] { searchFrame, filter, sort, more });
+            toolbarCard.Controls.AddRange(new Control[] { searchFrame, filter, sort, more, loadAll });
 
             ConfigureGrid();
             emptyHint.Text = "没有匹配当前筛选条件的作品";
@@ -221,6 +221,7 @@ namespace LinkHarbor
             clear.Click += (s, e) => { selected.Clear(); RenderRows(); };
             start.Click += (s, e) => { if (selected.Count > 0 && !loading) DialogResult = DialogResult.OK; };
             more.Click += async (s, e) => await LoadMore();
+            loadAll.Click += async (s, e) => await LoadAll();
             mode.SelectedIndexChanged += (s, e) => UpdateControls();
             Resize += (s, e) => Arrange();
             Load += (s, e) => FitToWorkingArea();
@@ -365,19 +366,21 @@ namespace LinkHarbor
                 y += 36;
             }
 
-            // 工具栏卡片：搜索框 + 类型筛选 + 排序方式 + 动态加载更多
+            // 工具栏卡片：搜索框 + 类型筛选 + 排序方式 + 动态加载更多/全部
             int toolbarH = 56;
             BoundsOf(toolbarCard, margin, y, innerW, toolbarH);
             int tbW = innerW;
-            int moreW = more.Visible ? 102 : 0;
-            int moreGap = more.Visible ? 10 : 0;
-            int sortW = 148;
-            int filterW = 116;
-            int searchW = Math.Max(150, tbW - 28 - filterW - 10 - sortW - 10 - moreW - moreGap);
+            int moreW = more.Visible ? 88 : 0;
+            int loadAllW = loadAll.Visible ? 88 : 0;
+            int moreGap = (more.Visible ? 8 : 0) + (loadAll.Visible ? 8 : 0);
+            int sortW = 136;
+            int filterW = 108;
+            int searchW = Math.Max(140, tbW - 28 - filterW - 8 - sortW - 8 - moreW - loadAllW - moreGap);
             BoundsOf(searchFrame, 14, 10, searchW, 36);
-            BoundsOf(filter, 14 + searchW + 10, 10, filterW, 36);
-            BoundsOf(sort, 14 + searchW + 10 + filterW + 10, 10, sortW, 36);
-            if (more.Visible) BoundsOf(more, tbW - 14 - moreW, 10, moreW, 36);
+            BoundsOf(filter, 14 + searchW + 8, 10, filterW, 36);
+            BoundsOf(sort, 14 + searchW + 8 + filterW + 8, 10, sortW, 36);
+            if (loadAll.Visible) BoundsOf(loadAll, tbW - 14 - loadAllW, 10, loadAllW, 36);
+            if (more.Visible) BoundsOf(more, tbW - 14 - loadAllW - (loadAll.Visible ? 8 : 0) - moreW, 10, moreW, 36);
             y += toolbarH + 12;
 
             // 底部下载操作卡片
@@ -520,9 +523,8 @@ namespace LinkHarbor
                 items.Add(item);
                 selected.Add(item.Key);
             }
-            hasMore = catalog.Truncated && limit < MaxLimit;
+            hasMore = catalog.Truncated;
             notice.Text = catalog.Notice ?? "";
-            if (catalog.Truncated && limit >= MaxLimit && notice.Text.Length == 0) notice.Text = "本次最多显示 " + MaxLimit + " 个作品。";
             RenderRows();
         }
 
@@ -561,9 +563,11 @@ namespace LinkHarbor
                 : String.Format("已选 {0} / 共 {1} 个作品", selected.Count, items.Count);
             start.Text = String.Format("开始下载（{0} 项）", selected.Count);
             start.Enabled = selected.Count > 0 && !loading;
-            bool moreChanged = more.Visible != hasMore;
+            bool moreChanged = more.Visible != hasMore || loadAll.Visible != hasMore;
             more.Visible = hasMore;
             more.Enabled = hasMore && !loading;
+            loadAll.Visible = hasMore;
+            loadAll.Enabled = hasMore && !loading;
             selectNew.Enabled = !loading && items.Any(i => !IsDownloaded(i));
             quality.Enabled = codec.Enabled = mode.SelectedIndex == 0;
             if (moreChanged) Arrange();
@@ -604,8 +608,7 @@ namespace LinkHarbor
         async Task LoadMore()
         {
             if (loading || !hasMore) return;
-            int next = LoadSteps.FirstOrDefault(s => s > limit);
-            if (next <= 0) next = MaxLimit;
+            int next = limit < 300 ? 300 : limit * 2;
             loading = true; more.Text = "加载中…"; UpdateControls();
             try
             {
@@ -618,6 +621,24 @@ namespace LinkHarbor
             catch (OperationCanceledException) { }
             catch (Exception ex) { if (!IsDisposed) { notice.Text = "加载更多失败：" + ex.Message; Arrange(); } }
             finally { if (!IsDisposed) { loading = false; more.Text = "加载更多"; UpdateControls(); } }
+        }
+
+        async Task LoadAll()
+        {
+            if (loading || !hasMore) return;
+            loading = true; loadAll.Text = "加载中…"; UpdateControls();
+            try
+            {
+                var catalog = await fetchMore(0, lifetime.Token);
+                if (IsDisposed || lifetime.IsCancellationRequested) return;
+                if (catalog == null) throw new InvalidOperationException("主页已跳转，请重新解析。");
+                limit = Math.Max(limit, catalog.Items.Count);
+                Append(catalog);
+                Arrange();
+            }
+            catch (OperationCanceledException) { }
+            catch (Exception ex) { if (!IsDisposed) { notice.Text = "加载全部失败：" + ex.Message; Arrange(); } }
+            finally { if (!IsDisposed) { loading = false; loadAll.Text = "加载全部"; UpdateControls(); } }
         }
 
         protected override void Dispose(bool disposing)

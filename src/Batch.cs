@@ -404,7 +404,7 @@ namespace LinkHarbor
         {
             string url=Arguments.NormalizeAuthorUrl(link);
             if(!Arguments.IsAuthorUrl(url) && !Arguments.IsShortShareUrl(url))return null;
-            int limit=Math.Max(30,Math.Min(3000,maxItems));
+            int limit=maxItems<=0?0:Math.Max(30,maxItems);
             var sources=await Task.Run(()=>SiteCookieFile.Load(cookieFiles),token).ConfigureAwait(false);
             string effective=Arguments.EffectiveProxy(url,proxy,bypassDomestic);
             string platform=Arguments.AuthorPlatform(url);
@@ -450,7 +450,7 @@ namespace LinkHarbor
         }
         async Task<AuthorCatalog> ReadPlaylist(string url,string proxy,string cookie,bool bypass,int limit,CancellationToken token)
         {
-            var args=Arguments.ParseAuthorPlaylist(engine.ToolsPath,url,proxy,"",limit+1);
+            var args=Arguments.ParseAuthorPlaylist(engine.ToolsPath,url,proxy,"",limit<=0?0:limit+1);
             SetConnection(args,url,bypass,cookie);
             var result=await engine.Run(args,token,null,true).ConfigureAwait(false);
             if(result.Code!=0)throw new InvalidOperationException(result.Error);
@@ -478,7 +478,7 @@ namespace LinkHarbor
                     string profile=AppPaths.BrowserProfilePath;
                     if(Arguments.HostMatches(new Uri(url).Host,"bilibili.com","b23.tv"))profile=Path.Combine(profile,"bilibili");
                     var args=new List<string>{Path.Combine(engine.ToolsPath,script),url,importRoot??profile,effective,cookiePath};
-                    if(limit>0)args.Add(limit.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                    if(limit>0 || script=="author-works.cjs" || script=="wechat-author.cjs")args.Add(limit.ToString(System.Globalization.CultureInfo.InvariantCulture));
                     if(manualVerification)args.Add("--interactive");
                     var result=await engine.RunTool("node.exe",args,token,null,true).ConfigureAwait(false);
                     if(result.Code==3 && !manualVerification && script=="author-works.cjs" && Arguments.AuthorPlatform(url)=="抖音")

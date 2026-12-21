@@ -422,7 +422,8 @@ namespace LinkHarbor
             if (!Arguments.IsVideoLink(item.Url)) return;
             AuthorWorkItem existing;
             if (byKey.TryGetValue(item.Key,out existing)) { existing.FillMissingTitle(item); return; }
-            if (Items.Count >= limit) { Truncated = true; return; }
+            int cap = limit <= 0 ? int.MaxValue : limit;
+            if (Items.Count >= cap) { Truncated = true; return; }
             if (!AuthorWorkItem.HasTitle(item.Title,item.Id)) item.Title = "作品 " + (String.IsNullOrEmpty(item.Id) ? (Items.Count+1).ToString() : item.Id);
             if (item.Kind != "short" && item.Kind != "gallery") item.Kind = "video";
             if (!(item.Duration > 0) || Double.IsInfinity(item.Duration)) item.Duration = 0;
@@ -734,8 +735,9 @@ namespace LinkHarbor
             url=NormalizeAuthorUrl(url);
             if (HostMatches(new Uri(url).Host, "bilibili.com"))
                 args.AddRange(new[] { "--plugin-dirs", Path.Combine(tools,"catalog-plugins") });
-            args.AddRange(new[]{"--flat-playlist","--dump-single-json","--skip-download","--playlist-end",
-                maxItems.ToString(CultureInfo.InvariantCulture),"--",url});
+            args.AddRange(new[]{"--flat-playlist","--dump-single-json","--skip-download"});
+            if(maxItems>0)args.AddRange(new[]{"--playlist-end",maxItems.ToString(CultureInfo.InvariantCulture)});
+            args.AddRange(new[]{"--",url});
             return args;
         }
         public static bool IsDomestic(string url)
