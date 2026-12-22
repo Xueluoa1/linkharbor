@@ -510,12 +510,14 @@ namespace LinkHarbor
             taskClear=ButtonAt(taskDialog,"清空任务",444,500,110,36,false);
             taskClear.Click+=(s,e)=>{if(busy || jobs.Count==0)return;ClearBatch();SetStatus("已清空任务","输入视频链接后，点击“解析链接”。");};
             taskGrid.CellDoubleClick+=(s,e)=>{if(e.RowIndex>=0)OpenCompletedJob(taskGrid.Rows[e.RowIndex].Tag as BatchJob);};
-            var menu=new ContextMenuStrip();
-            var play=menu.Items.Add("打开文件",null,(s,e)=>OpenCompletedJob(SelectedJob()));
-            var reveal=menu.Items.Add("在文件夹中显示",null,(s,e)=>RevealFile(SelectedJob().Snapshot().File));
-            var retry=menu.Items.Add("单独重试此项",null,(s,e)=>StartRetry(new[]{SelectedJob()}));
-            menu.Items.Add("复制原始链接",null,(s,e)=>CopyText(SelectedJob().Snapshot().Url));
-            menu.Items.Add("复制任务详情与日志",null,(s,e)=>CopyText(taskDetails.Text));
+            var menu=new ContextMenuStrip{Font=TextFont(9.5f)};
+            Theme.StyleMenu(menu);
+            var play=new ToolStripMenuItem("打开文件",null,(s,e)=>OpenCompletedJob(SelectedJob())){Padding=new Padding(6,5,14,5)};
+            var reveal=new ToolStripMenuItem("在文件夹中显示",null,(s,e)=>RevealFile(SelectedJob().Snapshot().File)){Padding=new Padding(6,5,14,5)};
+            var retry=new ToolStripMenuItem("单独重试此项",null,(s,e)=>StartRetry(new[]{SelectedJob()})){Padding=new Padding(6,5,14,5)};
+            var copyLink=new ToolStripMenuItem("复制原始链接",null,(s,e)=>CopyText(SelectedJob().Snapshot().Url)){Padding=new Padding(6,5,14,5)};
+            var copyLog=new ToolStripMenuItem("复制任务详情与日志",null,(s,e)=>CopyText(taskDetails.Text)){Padding=new Padding(6,5,14,5)};
+            menu.Items.AddRange(new ToolStripItem[]{play,reveal,retry,new ToolStripSeparator(),copyLink,copyLog});
             menu.Opening+=(s,e)=>{
                 var job=SelectedJob();if(job==null){e.Cancel=true;return;}
                 var view=job.Snapshot();

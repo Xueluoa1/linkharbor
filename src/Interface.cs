@@ -362,13 +362,15 @@ namespace LinkHarbor
             manage.Name="ManageCookies";
             manage.Click+=(s,e)=>{using(var dialog=CreateCookieManager())dialog.ShowDialog(this);};
             loginButton=ButtonAt(networkCard,"网页登录授权",0,12,106,32,false);
-            var sites=new ContextMenuStrip();
+            var sites=new ContextMenuStrip{Font=TextFont(9.5f)};
+            Theme.StyleMenu(sites);
             foreach(string name in new[]{"抖音","小红书","快手","微博","哔哩哔哩","微信公众号"})
             {
                 string site=name;
-                sites.Items.Add(name,null,(s,e)=>StartOperation(token=>AuthorizeSite(site),isAuthorization:true));
+                var item=new ToolStripMenuItem(name,null,(s,e)=>StartOperation(token=>AuthorizeSite(site),isAuthorization:true)){Padding=new Padding(6,5,14,5)};
+                sites.Items.Add(item);
             }
-            loginButton.Click+=(s,e)=>sites.Show(loginButton,0,loginButton.Height);
+            loginButton.Click+=(s,e)=>sites.Show(loginButton,0,loginButton.Height+S(4));
             loginButton.Disposed+=(s,e)=>sites.Dispose();
             editable.Add(loginButton);
             bypassDomestic=new CheckBox{Text="国内站点直连（抖音、小红书、快手、微博、B站）",Font=TextFont(8),BackColor=Color.Transparent};
@@ -881,10 +883,11 @@ namespace LinkHarbor
         }
         void InitializeTray()
         {
-            trayMenu=new ContextMenuStrip{Font=TextFont(9)};
-            var showItem=new ToolStripMenuItem("显示主窗口",null,(s,e)=>RestoreFromTray()){Font=TextFont(9,true)};
-            var tasksItem=new ToolStripMenuItem("打开任务列表",null,(s,e)=>{RestoreFromTray();ShowTasks();});
-            var exitItem=new ToolStripMenuItem("退出拾链",null,(s,e)=>{forceExit=true;RestoreFromTray();Close();});
+            trayMenu=new ContextMenuStrip{Font=TextFont(9.5f)};
+            Theme.StyleMenu(trayMenu);
+            var showItem=new ToolStripMenuItem("显示主窗口",null,(s,e)=>RestoreFromTray()){Font=TextFont(9.5f,true),Padding=new Padding(6,5,14,5)};
+            var tasksItem=new ToolStripMenuItem("打开任务列表",null,(s,e)=>{RestoreFromTray();ShowTasks();}){Padding=new Padding(6,5,14,5)};
+            var exitItem=new ToolStripMenuItem("退出拾链",null,(s,e)=>{forceExit=true;RestoreFromTray();Close();}){Padding=new Padding(6,5,14,5)};
             trayMenu.Items.AddRange(new ToolStripItem[]{showItem,tasksItem,new ToolStripSeparator(),exitItem});
             trayIcon=new NotifyIcon{Icon=appIcon,Text="拾链下载器",ContextMenuStrip=trayMenu,Visible=false};
             trayIcon.MouseClick+=(s,e)=>{if(e.Button==MouseButtons.Left)RestoreFromTray();};

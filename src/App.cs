@@ -30,7 +30,8 @@ namespace LinkHarbor
         public readonly List<object> Items = new List<object>();
         public event EventHandler SelectedIndexChanged;
         int selected = -1;
-        bool hover,menuOpen;
+        bool hover, menuOpen;
+        int lastClosedTick;
         public int SelectedIndex { get { return selected; } set { selected = value; Invalidate(); if (SelectedIndexChanged != null) SelectedIndexChanged(this, EventArgs.Empty); } }
         public object SelectedItem { get { return selected >= 0 && selected < Items.Count ? Items[selected] : null; } }
         public ChoiceBox()
@@ -56,25 +57,56 @@ namespace LinkHarbor
             var color = Enabled ? Theme.Ink : Theme.Muted;
             TextRenderer.DrawText(e.Graphics, SelectedItem == null ? "请选择" : SelectedItem.ToString(), Font, new Rectangle((int)(12 * scale), 0, Math.Max(8, Width - (int)(34 * scale)), Height), color, TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
             float x = Width - 15 * scale, y = Height / 2f, dy = (menuOpen ? -2 : 2) * scale;
-            using (var pen = new Pen(color, 1.5f * scale) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round })
+            using (var pen = new Pen(menuOpen ? Theme.Blue : color, 1.5f * scale) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round })
                 e.Graphics.DrawLines(pen, new[] { new PointF(x - 4 * scale, y - dy), new PointF(x, y + dy), new PointF(x + 4 * scale, y - dy) });
         }
         void ShowChoices()
         {
-            if (!Enabled || menuOpen) return;
-            Focus(); var menu = new ContextMenuStrip { Font = Font, MinimumSize=new Size(Width,0) };
-            menuOpen=true;Invalidate();
-            for (int i = 0; i < Items.Count; i++)
+            if (!Enabled || menuOpen || Items.Count == 0) return;
+            if (unchecked(Environment.TickCount - lastClosedTick) < 180) return;
+            Focus();
+            float scale = 1f;
+            using (var g = CreateGraphics()) scale = g.DpiX / 96f;
+            var labels = Items.Select(it => it == null ? "" : it.ToString()).ToArray();
+            var listPanel = new ChoiceListPanel(labels, selected, Font, scale, Width);
+            var host = new ToolStripControlHost(listPanel) { Margin = Padding.Empty, Padding = Padding.Empty, AutoSize = false, Size = listPanel.Size };
+            var popup = new ChoicePopup(scale) { Padding = Padding.Empty, Margin = Padding.Empty, AutoSize = false, Size = listPanel.Size };
+            popup.Items.Add(host);
+            listPanel.ItemChosen += idx =>
             {
-                int index = i; var item = new ToolStripMenuItem(Items[i].ToString()) { Checked = i == selected };
-                item.Click += (s, e) => { SelectedIndex = index; }; menu.Items.Add(item);
+                popup.Close(ToolStripDropDownCloseReason.ItemClicked);
+                SelectedIndex = idx;
+            };
+            listPanel.CancelRequested += () => popup.Close(ToolStripDropDownCloseReason.Keyboard);
+            menuOpen = true;
+            Invalidate();
+            popup.Closed += (s, e) =>
+            {
+                menuOpen = false;
+                lastClosedTick = Environment.TickCount;
+                Invalidate();
+                if (!IsDisposed && IsHandleCreated) BeginInvoke(new Action(() => popup.Dispose()));
+                else popup.Dispose();
+            };
+
+            int gap = Math.Max(4, (int)Math.Round(5 * scale));
+            var screenPt = PointToScreen(new Point(0, Height + gap));
+            var workArea = Screen.FromControl(this).WorkingArea;
+            int popX = screenPt.X;
+            int popY = screenPt.Y;
+            if (popX + popup.Width > workArea.Right - 6) popX = Math.Max(workArea.Left + 6, workArea.Right - popup.Width - 6);
+            if (popY + popup.Height > workArea.Bottom - 6)
+            {
+                int aboveY = PointToScreen(new Point(0, 0)).Y - popup.Height - gap;
+                if (aboveY >= workArea.Top + 6) popY = aboveY;
+                else popY = Math.Max(workArea.Top + 6, workArea.Bottom - popup.Height - 6);
             }
-            menu.Closed += (s, e) => { menuOpen=false;Invalidate();if(!IsDisposed && IsHandleCreated) BeginInvoke(new Action(() => menu.Dispose())); else menu.Dispose(); };
-            menu.Show(this, new Point(0, Height));
+            popup.Show(popX, popY);
+            listPanel.Focus();
         }
         protected override void OnClick(EventArgs e) { base.OnClick(e); ShowChoices(); }
-        protected override void OnMouseEnter(EventArgs e){base.OnMouseEnter(e);hover=true;Invalidate();}
-        protected override void OnMouseLeave(EventArgs e){base.OnMouseLeave(e);hover=false;Invalidate();}
+        protected override void OnMouseEnter(EventArgs e) { base.OnMouseEnter(e); hover = true; Invalidate(); }
+        protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); hover = false; Invalidate(); }
         protected override void OnGotFocus(EventArgs e) { base.OnGotFocus(e); Invalidate(); }
         protected override void OnLostFocus(EventArgs e) { base.OnLostFocus(e); Invalidate(); }
         protected override void OnEnabledChanged(EventArgs e) { base.OnEnabledChanged(e); Invalidate(); }
@@ -84,6 +116,224 @@ namespace LinkHarbor
             if (e.KeyCode == Keys.Enter || e.KeyCode == Keys.Space || (e.Alt && e.KeyCode == Keys.Down)) { ShowChoices(); e.Handled = true; }
             else if (Items.Count > 0 && (e.KeyCode == Keys.Up || e.KeyCode == Keys.Down)) { SelectedIndex = Math.Max(0, Math.Min(Items.Count - 1, selected + (e.KeyCode == Keys.Down ? 1 : -1))); e.Handled = true; }
             base.OnKeyDown(e);
+        }
+
+        sealed class ChoicePopup : ToolStripDropDown
+        {
+            [DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int value, int size);
+            readonly float scale;
+            public ChoicePopup(float dpiScale)
+            {
+                scale = dpiScale;
+                DropShadowEnabled = true;
+                BackColor = Color.White;
+                Renderer = new FlatPopupRenderer();
+            }
+            protected override void OnHandleCreated(EventArgs e)
+            {
+                base.OnHandleCreated(e);
+                try { int v = 1; DwmSetWindowAttribute(Handle, 33, ref v, sizeof(int)); } catch { }
+            }
+            protected override void OnResize(EventArgs e)
+            {
+                base.OnResize(e);
+                if (Width > 4 && Height > 4)
+                {
+                    using (var path = Theme.Round(new RectangleF(0, 0, Width, Height), 14 * scale))
+                        Region = new Region(path);
+                }
+            }
+            sealed class FlatPopupRenderer : ToolStripProfessionalRenderer
+            {
+                protected override void OnRenderToolStripBorder(ToolStripRenderEventArgs e) { }
+                protected override void OnRenderToolStripBackground(ToolStripRenderEventArgs e) { }
+            }
+        }
+
+        sealed class ChoiceListPanel : Control
+        {
+            readonly string[] items;
+            readonly int selectedIndex;
+            readonly float scale;
+            readonly int rowHeight, padX, padY, maxVisible;
+            int hoverIndex = -1;
+            int scrollOffset;
+            public event Action<int> ItemChosen;
+            public event Action CancelRequested;
+
+            public ChoiceListPanel(string[] labels, int current, Font font, float dpiScale, int minWidth)
+            {
+                items = labels;
+                selectedIndex = current;
+                hoverIndex = current >= 0 && current < labels.Length ? current : -1;
+                scale = dpiScale;
+                Font = font;
+                DoubleBuffered = true;
+                TabStop = true;
+                Cursor = Cursors.Hand;
+                BackColor = Color.White;
+                SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.Selectable, true);
+
+                rowHeight = Math.Max(30, (int)Math.Round(36 * scale));
+                padX = Math.Max(6, (int)Math.Round(7 * scale));
+                padY = Math.Max(6, (int)Math.Round(7 * scale));
+                maxVisible = 8;
+
+                int maxTextW = 0;
+                using (var bold = new Font(font, FontStyle.Bold))
+                {
+                    for (int i = 0; i < items.Length; i++)
+                    {
+                        int tw = TextRenderer.MeasureText(items[i], bold, new Size(int.MaxValue, rowHeight), TextFormatFlags.NoPadding | TextFormatFlags.SingleLine).Width;
+                        if (tw > maxTextW) maxTextW = tw;
+                    }
+                }
+                int extraW = padX * 2 + (int)Math.Round(46 * scale) + (items.Length > maxVisible ? (int)Math.Round(10 * scale) : 0);
+                int desiredW = Math.Max(minWidth, Math.Min(Math.Max(minWidth, (int)Math.Round(360 * scale)), maxTextW + extraW));
+                int visibleCount = Math.Min(items.Length, maxVisible);
+                int desiredH = padY * 2 + visibleCount * rowHeight;
+                Size = new Size(desiredW, desiredH);
+
+                if (selectedIndex >= maxVisible)
+                    scrollOffset = Math.Min(MaxScroll(), selectedIndex - maxVisible + 1);
+            }
+
+            int MaxScroll() { return Math.Max(0, items.Length - maxVisible); }
+            void EnsureVisible(int index)
+            {
+                if (index < 0 || index >= items.Length) return;
+                if (index < scrollOffset) scrollOffset = index;
+                else if (index >= scrollOffset + maxVisible) scrollOffset = index - maxVisible + 1;
+                scrollOffset = Math.Max(0, Math.Min(MaxScroll(), scrollOffset));
+            }
+            int IndexAt(Point p)
+            {
+                if (p.X < padX || p.X > Width - padX) return -1;
+                int y = p.Y - padY;
+                if (y < 0) return -1;
+                int idx = scrollOffset + y / rowHeight;
+                return idx >= 0 && idx < items.Length && idx < scrollOffset + maxVisible ? idx : -1;
+            }
+            protected override void OnPaint(PaintEventArgs e)
+            {
+                var g = e.Graphics;
+                Theme.ConfigureQuality(g);
+                g.Clear(Color.White);
+                Theme.Fill(g, new RectangleF(0.5f, 0.5f, Width - 1f, Height - 1f), 14 * scale, Color.White);
+                Theme.Line(g, new RectangleF(0.75f, 0.75f, Width - 2f, Height - 2f), 13.5f * scale, Theme.Border, 1.1f * scale);
+
+                bool hasScroll = items.Length > maxVisible;
+                int scrollTrackW = hasScroll ? (int)Math.Round(8 * scale) : 0;
+                int itemW = Width - padX * 2 - scrollTrackW;
+                int visibleCount = Math.Min(items.Length, maxVisible);
+
+                using (var boldFont = new Font(Font, FontStyle.Bold))
+                {
+                    for (int row = 0; row < visibleCount; row++)
+                    {
+                        int idx = scrollOffset + row;
+                        if (idx >= items.Length) break;
+                        bool isSel = idx == selectedIndex;
+                        bool isHover = idx == hoverIndex;
+                        var itemRect = new RectangleF(padX, padY + row * rowHeight + 1.5f * scale, itemW, rowHeight - 3f * scale);
+                        if (isSel)
+                            Theme.Fill(g, itemRect, 10 * scale, isHover ? Color.FromArgb(222, 234, 255) : Color.FromArgb(234, 242, 255));
+                        else if (isHover)
+                            Theme.Fill(g, itemRect, 10 * scale, Color.FromArgb(242, 246, 252));
+
+                        int textLeft = padX + (int)Math.Round(11 * scale);
+                        int checkReserve = (int)Math.Round(28 * scale);
+                        var textRect = new Rectangle(textLeft, padY + row * rowHeight, Math.Max(12, itemW - (textLeft - padX) - checkReserve), rowHeight);
+                        TextRenderer.DrawText(g, items[idx], isSel ? boldFont : Font, textRect, isSel ? Theme.Blue : Theme.Ink, TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
+
+                        if (isSel)
+                        {
+                            float cx = padX + itemW - 15 * scale;
+                            float cy = padY + row * rowHeight + rowHeight / 2f;
+                            using (var pen = new Pen(Theme.Blue, 2f * scale) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round })
+                                g.DrawLines(pen, new[] { new PointF(cx - 4.2f * scale, cy + 0.2f * scale), new PointF(cx - 1.1f * scale, cy + 3.4f * scale), new PointF(cx + 4.8f * scale, cy - 3.2f * scale) });
+                        }
+                    }
+                }
+
+                if (hasScroll)
+                {
+                    float trackX = Width - padX - 4.5f * scale;
+                    float trackY = padY + 4 * scale;
+                    float trackH = Height - (padY + 4 * scale) * 2;
+                    float thumbH = Math.Max(22 * scale, trackH * visibleCount / items.Length);
+                    float ratio = MaxScroll() > 0 ? (float)scrollOffset / MaxScroll() : 0f;
+                    float thumbY = trackY + (trackH - thumbH) * ratio;
+                    Theme.Fill(g, new RectangleF(trackX, thumbY, 4 * scale, thumbH), 2 * scale, Color.FromArgb(196, 208, 224));
+                }
+            }
+            protected override void OnMouseMove(MouseEventArgs e)
+            {
+                int idx = IndexAt(e.Location);
+                if (idx != hoverIndex) { hoverIndex = idx; Invalidate(); }
+                base.OnMouseMove(e);
+            }
+            protected override void OnMouseLeave(EventArgs e)
+            {
+                if (hoverIndex != -1) { hoverIndex = -1; Invalidate(); }
+                base.OnMouseLeave(e);
+            }
+            protected override void OnMouseUp(MouseEventArgs e)
+            {
+                if (e.Button == MouseButtons.Left)
+                {
+                    int idx = IndexAt(e.Location);
+                    if (idx >= 0 && ItemChosen != null) ItemChosen(idx);
+                }
+                base.OnMouseUp(e);
+            }
+            protected override void OnMouseWheel(MouseEventArgs e)
+            {
+                if (items.Length > maxVisible)
+                {
+                    int delta = e.Delta > 0 ? -1 : 1;
+                    int next = Math.Max(0, Math.Min(MaxScroll(), scrollOffset + delta));
+                    if (next != scrollOffset)
+                    {
+                        scrollOffset = next;
+                        hoverIndex = IndexAt(PointToClient(Cursor.Position));
+                        Invalidate();
+                    }
+                }
+                base.OnMouseWheel(e);
+            }
+            protected override bool IsInputKey(Keys keyData)
+            {
+                return keyData == Keys.Up || keyData == Keys.Down || keyData == Keys.Enter || keyData == Keys.Escape || keyData == Keys.Space || base.IsInputKey(keyData);
+            }
+            protected override void OnKeyDown(KeyEventArgs e)
+            {
+                if (e.KeyCode == Keys.Down && items.Length > 0)
+                {
+                    hoverIndex = hoverIndex < 0 ? 0 : Math.Min(items.Length - 1, hoverIndex + 1);
+                    EnsureVisible(hoverIndex);
+                    Invalidate();
+                    e.Handled = true;
+                }
+                else if (e.KeyCode == Keys.Up && items.Length > 0)
+                {
+                    hoverIndex = hoverIndex < 0 ? items.Length - 1 : Math.Max(0, hoverIndex - 1);
+                    EnsureVisible(hoverIndex);
+                    Invalidate();
+                    e.Handled = true;
+                }
+                else if ((e.KeyCode == Keys.Enter || e.KeyCode == Keys.Space) && hoverIndex >= 0)
+                {
+                    if (ItemChosen != null) ItemChosen(hoverIndex);
+                    e.Handled = true;
+                }
+                else if (e.KeyCode == Keys.Escape)
+                {
+                    if (CancelRequested != null) CancelRequested();
+                    e.Handled = true;
+                }
+                base.OnKeyDown(e);
+            }
         }
     }
 

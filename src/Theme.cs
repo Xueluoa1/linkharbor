@@ -1,14 +1,86 @@
 using System;
 using System.Drawing;
 using System.Drawing.Drawing2D;
+using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
 namespace LinkHarbor
 {
     static class Theme
     {
+        [DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int value, int size);
         public static readonly Color Ink = ColorTranslator.FromHtml("#202832"), Muted = ColorTranslator.FromHtml("#74808D"), Blue = ColorTranslator.FromHtml("#2449ED"), Border = ColorTranslator.FromHtml("#E3E8ED"), Surface = ColorTranslator.FromHtml("#F7FAFC");
         public static readonly Color HoverBorder=Color.FromArgb(166,184,205);
+        public static void StyleMenu(ContextMenuStrip menu)
+        {
+            if (menu == null) return;
+            menu.ShowImageMargin = false;
+            menu.ShowCheckMargin = false;
+            menu.BackColor = Color.White;
+            menu.ForeColor = Ink;
+            menu.Padding = new Padding(6, 6, 6, 6);
+            menu.DropShadowEnabled = true;
+            menu.Renderer = new SoftMenuRenderer();
+            menu.HandleCreated += (s, e) =>
+            {
+                try { int v = 1; DwmSetWindowAttribute(menu.Handle, 33, ref v, sizeof(int)); } catch { }
+            };
+            menu.Resize += (s, e) =>
+            {
+                if (menu.Width <= 4 || menu.Height <= 4) return;
+                float scale = 1f;
+                try { using (var g = menu.CreateGraphics()) scale = g.DpiX / 96f; } catch { }
+                using (var path = Round(new RectangleF(0, 0, menu.Width, menu.Height), 14 * scale))
+                    menu.Region = new Region(path);
+            };
+        }
+        sealed class SoftMenuRenderer : ToolStripProfessionalRenderer
+        {
+            public SoftMenuRenderer() : base(new SoftMenuColors()) { RoundedEdges = false; }
+            protected override void OnRenderToolStripBackground(ToolStripRenderEventArgs e)
+            {
+                ConfigureQuality(e.Graphics);
+                e.Graphics.Clear(Color.White);
+            }
+            protected override void OnRenderToolStripBorder(ToolStripRenderEventArgs e)
+            {
+                ConfigureQuality(e.Graphics);
+                float scale = e.Graphics.DpiX / 96f;
+                Line(e.Graphics, new RectangleF(0.75f, 0.75f, e.AffectedBounds.Width - 2f, e.AffectedBounds.Height - 2f), 13.5f * scale, Border, 1.1f * scale);
+            }
+            protected override void OnRenderMenuItemBackground(ToolStripItemRenderEventArgs e)
+            {
+                if (!e.Item.Enabled) return;
+                if (e.Item.Selected)
+                {
+                    ConfigureQuality(e.Graphics);
+                    float scale = e.Graphics.DpiX / 96f;
+                    var rect = new RectangleF(2f * scale, 1.5f * scale, e.Item.Width - 4f * scale, e.Item.Height - 3f * scale);
+                    Fill(e.Graphics, rect, 9 * scale, Color.FromArgb(234, 242, 255));
+                }
+            }
+            protected override void OnRenderItemText(ToolStripItemTextRenderEventArgs e)
+            {
+                e.TextColor = !e.Item.Enabled ? Color.FromArgb(160, 174, 192) : e.Item.Selected ? Blue : Ink;
+                base.OnRenderItemText(e);
+            }
+            protected override void OnRenderSeparator(ToolStripSeparatorRenderEventArgs e)
+            {
+                float y = e.Item.Height / 2f;
+                using (var pen = new Pen(Color.FromArgb(232, 238, 246), 1f))
+                    e.Graphics.DrawLine(pen, 10, y, e.Item.Width - 10, y);
+            }
+            sealed class SoftMenuColors : ProfessionalColorTable
+            {
+                public override Color ToolStripDropDownBackground { get { return Color.White; } }
+                public override Color MenuBorder { get { return Border; } }
+                public override Color MenuItemBorder { get { return Color.Transparent; } }
+                public override Color MenuItemSelected { get { return Color.FromArgb(234, 242, 255); } }
+                public override Color ImageMarginGradientBegin { get { return Color.White; } }
+                public override Color ImageMarginGradientMiddle { get { return Color.White; } }
+                public override Color ImageMarginGradientEnd { get { return Color.White; } }
+            }
+        }
         public static void EnableDrop(Control control, DragEventHandler enter, DragEventHandler drop)
         {
             control.AllowDrop=true;
