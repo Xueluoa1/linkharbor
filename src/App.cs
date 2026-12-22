@@ -96,7 +96,7 @@ namespace LinkHarbor
         readonly bool diagnostics;
         TextBox url, folder, proxy, log;
         Label mediaTitle, mediaMeta, status, detail, percent, cookieLabel, modeHint;
-        Button parse, download, cancel, browse, cookiesButton, clearCookies, clearLink, loginButton;
+        Button parse, download, cancel, browse, cookiesButton, clearCookies, clearLink, loginButton, pasteButton;
         MediaGlyph glyph;
         readonly Settings preferences=new Settings();
         bool applyingPreferences;
@@ -342,6 +342,7 @@ namespace LinkHarbor
                 preferences.CloseToTray=settings.CloseToTray;
                 preferences.SessionDirectory=settings.SessionDirectory??"";
                 preferences.MaxConcurrency=settings.MaxConcurrency;
+                preferences.NotifySound=settings.NotifySound;
                 sessionFile=AppPaths.ResolveSessionFile(preferences.SessionDirectory);
                 ApplyFormatPreferences(true);
                 ShowCookieBindings(settings.BoundCookieFiles());
@@ -375,14 +376,14 @@ namespace LinkHarbor
             {
                 // Keep proxy credentials in memory.
                 Uri u; string safeProxy = Uri.TryCreate(proxy.Text.Trim(), UriKind.Absolute, out u) && String.IsNullOrEmpty(u.UserInfo) ? proxy.Text.Trim() : "";
-                Settings.Update(settingsFile, s => { s.Folder = folder.Text; s.Proxy = safeProxy; s.BypassProxyForDomestic=bypassDomestic.Checked; s.CloseToTray=preferences.CloseToTray; s.SessionDirectory=preferences.SessionDirectory; s.MaxConcurrency=preferences.MaxConcurrency; });
+                Settings.Update(settingsFile, s => { s.Folder = folder.Text; s.Proxy = safeProxy; s.BypassProxyForDomestic=bypassDomestic.Checked; s.CloseToTray=preferences.CloseToTray; s.SessionDirectory=preferences.SessionDirectory; s.MaxConcurrency=preferences.MaxConcurrency; s.NotifySound=preferences.NotifySound; });
             }
             catch (Exception ex) { AppendLog("设置未能保存：" + ex.Message); }
         }
         void ResetMedia() { mediaTitle.Text = "等待解析视频"; mediaMeta.Text = "输入一个或多个链接，点击按钮开始解析。"; quality.Items.Clear(); quality.Items.Add(new Quality { Label = "解析后选择画质" }); quality.SelectedIndex = 0; RefreshSelection(); }
         void RefreshSelection()
         {
-            clearLink.Enabled=!busy && (url.TextLength>0 || jobs.Count>0);
+            clearLink.Enabled=(!busy && (url.TextLength>0 || jobs.Count>0)) || (busy && batchPhase=="download" && url.TextLength>0);
             clearCookies.Enabled=!busy && cookieFiles.Length>0;
             RefreshPlayback();
             bool deferred=jobs.Any(j=>j.DeferredParse && j.Media==null && j.Snapshot().State!=JobState.Duplicate);

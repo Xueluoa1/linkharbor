@@ -12,10 +12,11 @@ namespace LinkHarbor
     sealed partial class MainForm
     {
         readonly List<BatchJob> jobs=new List<BatchJob>();
+        readonly List<BatchJob> pendingAppendJobs=new List<BatchJob>();
         string parsedInput="",batchPhase="";
         System.Windows.Forms.Timer batchTimer;
         string authorFolder, authorLabel;
-        bool sessionRestored;
+        bool sessionRestored, appending;
         int lastSessionSnapshot=-1;
         Form taskDialog;
         DataGridView taskGrid;
@@ -33,7 +34,7 @@ namespace LinkHarbor
         }
         void ClearBatch(bool clearPersistedSession=true)
         {
-            jobs.Clear();parsedInput="";authorFolder=null;authorLabel=null;sessionRestored=false;lastSessionSnapshot=-1;media=null;completedFile="";ResetMedia();
+            jobs.Clear();pendingAppendJobs.Clear();parsedInput="";authorFolder=null;authorLabel=null;sessionRestored=false;lastSessionSnapshot=-1;media=null;completedFile="";ResetMedia();
             meter.Value=0;meter.Invalidate();percent.Text="—";RefreshTaskDialog();
             if(clearPersistedSession)ClearSession();
         }
@@ -194,7 +195,7 @@ namespace LinkHarbor
                 var chosen=dialog.SelectedWorks;
                 string authorTitle=String.IsNullOrWhiteSpace(dialog.ResolvedAuthorName)?"作者":dialog.ResolvedAuthorName;
                 string destination=dialog.UseSubfolder?BatchRunner.AuthorFolder(folder.Text,authorTitle):BatchRunner.CheckedAuthorDirectory(folder.Text);
-                for(int i=0;i<chosen.Count;i++)jobs.Add(BatchJob.FromAuthorWork(i+1,chosen[i]));
+                for(int i=0;i<chosen.Count;i++)jobs.Add(BatchJob.FromAuthorWork(i+1,chosen[i],destination));
                 authorFolder=destination;
                 authorLabel=authorTitle;
                 mode.SelectedIndex=dialog.ModeIndex;videoCodec.SelectedIndex=dialog.CodecIndex;
@@ -276,6 +277,99 @@ namespace LinkHarbor
             if(targets.Count>0)await DownloadJobs(targets,token);
             else ShowDownloadSummary();
         }
+        void SetAppendInputEnabled(bool enabled)
+        {
+            url.Enabled=enabled;
+            if(pasteButton!=null)pasteButton.Enabled=enabled;
+            clearLink.Enabled=enabled && url.TextLength>0;
+            parse.Enabled=enabled && !appending;
+            parse.Text=enabled?(appending?"正在追加…":"追加任务"):"解析链接";
+        }
+        async Task AppendWhileDownloadingAsync()
+        {
+            if(appending || !busy || batchPhase!="download")return;
+            List<string> links;
+            try{links=Arguments.SplitLinks(url.Text);}
+            catch(Exception ex){MessageBox.Show(this,ex.Message,"无法追加任务",MessageBoxButtons.OK,MessageBoxIcon.Warning);return;}
+            if(!diagnostics && links.Count==1 && !Arguments.IsAuthorUrl(links[0]))
+            {
+                Uri wxUri;
+                if(Uri.TryCreate(links[0],UriKind.Absolute,out wxUri) && Arguments.HostMatches(wxUri.Host,"mp.weixin.qq.com") &&
+                    wxUri.AbsolutePath.StartsWith("/s",StringComparison.OrdinalIgnoreCase))
+                {
+                    var choice=MessageBox.Show(this,
+                        "检测到微信公众号文章链接：\r\n\r\n• 点击【是】：获取该公众号全部历史文章并追加到下载队列\r\n• 点击【否】：仅追加当前这一篇文章到下载队列",
+                        "微信公众号追加方式",MessageBoxButtons.YesNoCancel,MessageBoxIcon.Question);
+                    if(choice==DialogResult.Cancel)return;
+                    if(choice==DialogResult.Yes)links[0]=links[0].Split('#')[0]+"#author";
+                }
+            }
+            appending=true;
+            parse.Enabled=false;parse.Text="正在追加…";
+            try
+            {
+                var token=operation!=null?operation.Token:CancellationToken.None;
+                if(links.Count==1 && (Arguments.IsAuthorUrl(links[0]) || Arguments.IsShortShareUrl(links[0])))
+                {
+                    var runner=new BatchRunner(engine);
+                    string link=links[0],connection=proxy.Text;
+                    var bindings=cookieFiles.ToArray();
+                    bool direct=bypassDomestic.Checked;
+                    Func<int,CancellationToken,Task<AuthorCatalog>> fetch=async (limit,ct)=>{
+                        try{return await runner.ParseAuthorAsync(link,connection,bindings,direct,limit,ct);}
+                        catch(AuthorVerificationRequiredException ex)
+                        {
+                            ct.ThrowIfCancellationRequested();
+                            var owner=Form.ActiveForm??this;
+                            if(MessageBox.Show(owner,ex.Message+"\r\n\r\n现在打开这个作者主页吗？请在浏览器里完成验证，回到作者的作品列表并保持窗口打开。拾链会自动读取作品。",
+                                "抖音主页验证",MessageBoxButtons.YesNo,MessageBoxIcon.Question)!=DialogResult.Yes)throw new OperationCanceledException();
+                        }
+                        ct.ThrowIfCancellationRequested();
+                        return await runner.ParseAuthorAsync(link,connection,bindings,direct,limit,ct,true);
+                    };
+                    var catalog=await fetch(120,token);
+                    if(catalog!=null)
+                    {
+                        if(catalog.Items.Count==0){MessageBox.Show(this,String.IsNullOrEmpty(catalog.Notice)?"未找到公开作品，请确认主页可访问。":catalog.Notice,"追加作者作品");return;}
+                        var current=quality.SelectedItem as Quality;
+                        using(var dialog=new AuthorDialog(catalog,mode,videoCodec,current==null?0:current.Height,uiScale,Font,TextFont(17,true),fetch,token,folder.Text))
+                        {
+                            dialog.Icon=Icon;
+                            if(dialog.ShowDialog(this)!=DialogResult.OK)return;
+                            var chosen=dialog.SelectedWorks;
+                            if(chosen.Count==0)return;
+                            string authorTitle=String.IsNullOrWhiteSpace(dialog.ResolvedAuthorName)?"作者":dialog.ResolvedAuthorName;
+                            string destination=dialog.UseSubfolder?BatchRunner.AuthorFolder(folder.Text,authorTitle):BatchRunner.CheckedAuthorDirectory(folder.Text);
+                            var added=new List<BatchJob>();
+                            int nextNum=jobs.Count+1;
+                            foreach(var item in chosen){var job=BatchJob.FromAuthorWork(nextNum++,item,destination);jobs.Add(job);added.Add(job);}
+                            pendingAppendJobs.AddRange(added);
+                            url.Clear();
+                            mediaTitle.Text="已排队共 "+jobs.Count+" 个作品";
+                            mediaMeta.Text="已追加「"+authorTitle+"」的 "+added.Count+" 个作品，最多同时处理 "+preferences.MaxConcurrency+" 个。";
+                            SaveSession();RefreshTaskDialog();
+                            return;
+                        }
+                    }
+                }
+                string baseDest=BatchRunner.CheckedAuthorDirectory(folder.Text);
+                var appended=new List<BatchJob>();
+                int startNum=jobs.Count+1;
+                foreach(string link in links){var job=BatchJob.FromDeferredLink(startNum++,link,baseDest);jobs.Add(job);appended.Add(job);}
+                pendingAppendJobs.AddRange(appended);
+                url.Clear();
+                mediaTitle.Text="已排队共 "+jobs.Count+" 个作品";
+                mediaMeta.Text="已追加 "+appended.Count+" 条新链接，最多同时处理 "+preferences.MaxConcurrency+" 个。";
+                SaveSession();RefreshTaskDialog();
+            }
+            catch(OperationCanceledException){}
+            catch(Exception ex){MessageBox.Show(this,"追加解析失败："+ex.Message,"追加任务",MessageBoxButtons.OK,MessageBoxIcon.Warning);}
+            finally
+            {
+                appending=false;
+                if(!IsDisposed)SetAppendInputEnabled(busy && batchPhase=="download");
+            }
+        }
         async Task DownloadJobs(IList<BatchJob> targets,CancellationToken token)
         {
             if((media==null && authorFolder==null && !jobs.Any(j=>j.DeferredParse))||parsedInput!=url.Text)throw new InvalidOperationException("请先解析当前链接。");
@@ -299,15 +393,33 @@ namespace LinkHarbor
             string modeName = new[]{"video","audio","mp3","m4a"}[mode.SelectedIndex];
             var q=quality.SelectedItem as Quality;
             batchPhase="download";
+            SetAppendInputEnabled(true);
             lastSessionSnapshot=-1;
             SaveSession();
             string codec = new[]{"original","h264","h265","mp4-copy","av1-copy","av1"}[videoCodec.SelectedIndex];
-            var known=jobs.Except(targets).Where(j=>j.Media!=null && j.Snapshot().State!=JobState.Duplicate).Select(j=>j.Media.Identity).ToList();
-            try{await new BatchRunner(engine).DownloadAsync(targets,authorFolder??folder.Text,proxy.Text,cookieFiles,modeName,q==null?0:q.Height,token,codec,bypassDomestic.Checked,
-                jobs.Count(j=>(j.Media!=null||j.DeferredParse) && j.Snapshot().State!=JobState.Duplicate)>1,known,concurrency);}
+            var allProcessed=new List<BatchJob>();
+            var currentBatch=targets.ToList();
+            try
+            {
+                while(currentBatch.Count>0)
+                {
+                    allProcessed.AddRange(currentBatch);
+                    var known=jobs.Except(currentBatch).Where(j=>j.Media!=null && j.Snapshot().State!=JobState.Duplicate).Select(j=>j.Media.Identity).ToList();
+                    int liveConc=preferences.MaxConcurrency;
+                    await new BatchRunner(engine).DownloadAsync(currentBatch,authorFolder??folder.Text,proxy.Text,cookieFiles,modeName,q==null?0:q.Height,token,codec,bypassDomestic.Checked,
+                        jobs.Count(j=>(j.Media!=null||j.DeferredParse) && j.Snapshot().State!=JobState.Duplicate)>1,known,liveConc);
+                    if(token.IsCancellationRequested || pendingAppendJobs.Count==0)break;
+                    currentBatch=pendingAppendJobs.ToList();
+                    pendingAppendJobs.Clear();
+                    SaveSession();
+                }
+            }
             finally
             {
-                RefreshBatchView();batchPhase="";AppendBatchLogs(targets);ShowDownloadSummary();SaveSession();RefreshTaskDialog();
+                pendingAppendJobs.Clear();
+                RefreshBatchView();batchPhase="";SetAppendInputEnabled(false);AppendBatchLogs(allProcessed);ShowDownloadSummary();SaveSession();RefreshTaskDialog();
+                if(!diagnostics && preferences.NotifySound && !token.IsCancellationRequested && jobs.Any(j=>j.Snapshot().State==JobState.Complete))
+                    try{System.Media.SystemSounds.Asterisk.Play();}catch{}
             }
         }
         void ShowDownloadSummary()

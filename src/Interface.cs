@@ -259,7 +259,7 @@ namespace LinkHarbor
             var linkTitle=LabelAt(inputCard,"添加作品链接",22,12,125,25,10,Ink,true);
             var linkNote=LabelAt(inputCard,LinkHint,150,14,600,23,8.5f,Muted,false);
             url=TextAt(inputCard,"粘贴视频链接或整段分享文案",false,true);
-            var paste=ButtonAt(inputCard,"粘贴",0,0,56,34,false);paste.Click+=(s,e)=>PasteLinks();
+            pasteButton=ButtonAt(inputCard,"粘贴",0,0,56,34,false);pasteButton.Click+=(s,e)=>PasteLinks();
             clearLink=ButtonAt(inputCard,"清除",0,0,76,40,false);clearLink.Name="ClearLink";
             parse=ButtonAt(inputCard,"解析链接",0,0,132,44,true,"arrow");
             inputCard.Resize+=(s,e)=>{
@@ -269,16 +269,22 @@ namespace LinkHarbor
                 Place(linkTitle,22,tight?6:12,125,25);Place(linkNote,150,tight?8:14,w-172,23);
                 Place(url.Parent,20,fieldTop,w-300,fieldHeight);
                 float buttonTop=fieldTop+(fieldHeight-buttonHeight)/2;
-                Place(paste,w-273,buttonTop,57,buttonHeight);Place(clearLink,w-210,buttonTop,62,buttonHeight);Place(parse,w-140,buttonTop,120,buttonHeight);
+                Place(pasteButton,w-273,buttonTop,57,buttonHeight);Place(clearLink,w-210,buttonTop,62,buttonHeight);Place(parse,w-140,buttonTop,120,buttonHeight);
             };
-            clearLink.Click+=(s,e)=>{url.Clear();ClearBatch();SetStatus("准备就绪","输入视频链接后，点击“解析链接”。");url.Focus();};
-            parse.Click+=(s,e)=>StartOperation(ParseMedia);
+            clearLink.Click+=(s,e)=>{
+                if(busy && batchPhase=="download"){url.Clear();url.Focus();return;}
+                url.Clear();ClearBatch();SetStatus("准备就绪","输入视频链接后，点击“解析链接”。");url.Focus();
+            };
+            parse.Click+=(s,e)=>{
+                if(busy && batchPhase=="download"){var _=AppendWhileDownloadingAsync();return;}
+                StartOperation(ParseMedia);
+            };
             url.TextChanged+=(s,e)=>{
-                if(jobs.Count>0&&url.Text!=parsedInput){ClearBatch();SetStatus("链接已更改","点击“解析链接”获取这批视频的信息。");}
+                if(!busy && jobs.Count>0 && url.Text!=parsedInput){ClearBatch();SetStatus("链接已更改","点击“解析链接”获取这批视频的信息。");}
                 int count=CountLinks(url.Text);
-                linkNote.Text=count>0?"已识别 "+count+" 条有效链接 · 按 Ctrl+Enter 立即解析":LinkHint;
+                linkNote.Text=count>0?(busy && batchPhase=="download"?"已识别 "+count+" 条有效链接 · 点击“追加任务”加入当前队列":"已识别 "+count+" 条有效链接 · 按 Ctrl+Enter 立即解析"):LinkHint;
                 linkNote.ForeColor=count>0?Blue:Muted;
-                clearLink.Enabled=!busy && (url.TextLength>0 || jobs.Count>0);
+                clearLink.Enabled=(!busy && (url.TextLength>0 || jobs.Count>0)) || (busy && batchPhase=="download" && url.TextLength>0);
             };
             Theme.EnableDrop(inputCard,LinkDrag,LinkDrop);
 
@@ -398,7 +404,7 @@ namespace LinkHarbor
             footer=LabelAt(body,"本地保存  ·  原始画质  ·  自动合并音视频",2,0,600,24,8,Muted,false);
             localBadge=LabelAt(body,"POWERED BY YT-DLP",0,0,180,24,7.5f,Muted,false);localBadge.Font=TextFont(7.5f,family:"Segoe UI");localBadge.TextAlign=ContentAlignment.MiddleRight;
             log=new TextBox{Multiline=true,ReadOnly=true,ScrollBars=ScrollBars.Vertical,WordWrap=true,Font=TextFont(10,family:"Consolas"),BackColor=Color.White,ForeColor=Ink,BorderStyle=BorderStyle.None,Dock=DockStyle.Fill,MaxLength=0};
-            editable.AddRange(new Control[]{url,paste,clearLink,parse,mode,quality,videoCodec,browse,proxy,cookiesButton,manage,clearCookies,bypassDomestic});
+            editable.AddRange(new Control[]{url,pasteButton,clearLink,parse,mode,quality,videoCodec,browse,proxy,cookiesButton,manage,clearCookies,bypassDomestic});
             LayoutShell();LayoutWorkspace();
             Load+=(s,e)=>{ApplyCorners();LayoutShell();LayoutWorkspace();surface.PrepareBackground();};
         }
@@ -687,19 +693,23 @@ namespace LinkHarbor
         }
         Form CreatePreferencesDialog()
         {
-            var dialog=new Form{Text="拾链 " + AppInfo.DisplayVersion + " · 程序设置",ClientSize=new Size(S(640),S(608)),AutoScaleMode=AutoScaleMode.None,StartPosition=FormStartPosition.CenterParent,BackColor=Theme.Surface,Font=Font,Icon=Icon,FormBorderStyle=FormBorderStyle.FixedDialog,MaximizeBox=false,MinimizeBox=false};
+            var dialog=new Form{Text="拾链 " + AppInfo.DisplayVersion + " · 程序设置",ClientSize=new Size(S(640),S(636)),AutoScaleMode=AutoScaleMode.None,StartPosition=FormStartPosition.CenterParent,BackColor=Theme.Surface,Font=Font,Icon=Icon,FormBorderStyle=FormBorderStyle.FixedDialog,MaximizeBox=false,MinimizeBox=false};
             LabelAt(dialog,"程序设置",28,16,584,34,20,Ink,true);
 
-            var closeCard=MakeCard(dialog);Place(closeCard,28,58,584,82);
+            var closeCard=MakeCard(dialog);Place(closeCard,28,58,584,108);
             LabelAt(closeCard,"点击右上角关闭按钮（×）时",18,12,260,24,10.5f,Ink,true);
             var closeChoice=ComboAt(closeCard);
             closeChoice.Items.AddRange(new object[]{"直接关闭程序","最小化到系统托盘"});
             closeChoice.SelectedIndex=preferences.CloseToTray?1:0;
             Place(closeChoice,340,10,226,34);
-            LabelAt(closeCard,"设为最小化到托盘后，可在托盘右键菜单点击“退出拾链”彻底退出程序。",18,50,548,22,8.5f,Muted,false);
+            LabelAt(closeCard,"设为最小化到托盘后，可在托盘右键菜单点击“退出拾链”彻底退出程序。",18,48,548,22,8.5f,Muted,false);
             closeChoice.SelectedIndexChanged+=(s,e)=>{preferences.CloseToTray=closeChoice.SelectedIndex==1;SaveSettings();};
+            var soundCheck=new CheckBox{Text="全部下载完成后播放提示音",Checked=preferences.NotifySound,Font=TextFont(9.5f),ForeColor=Ink,BackColor=Color.Transparent,AutoSize=false};
+            Place(soundCheck,18,74,260,26);
+            soundCheck.CheckedChanged+=(s,e)=>{preferences.NotifySound=soundCheck.Checked;SaveSettings();if(soundCheck.Checked)System.Media.SystemSounds.Asterisk.Play();};
+            closeCard.Controls.Add(soundCheck);
 
-            var concCard=MakeCard(dialog);Place(concCard,28,150,584,110);
+            var concCard=MakeCard(dialog);Place(concCard,28,176,584,110);
             LabelAt(concCard,"同时下载任务数量",18,12,220,24,10.5f,Ink,true);
             var concChoice=ComboAt(concCard);
             for(int n=1;n<=10;n++)
@@ -714,7 +724,7 @@ namespace LinkHarbor
                 RefreshTaskDialog();
             };
 
-            var dlCard=MakeCard(dialog);Place(dlCard,28,270,584,88);
+            var dlCard=MakeCard(dialog);Place(dlCard,28,296,584,88);
             LabelAt(dlCard,"文件下载位置",18,10,200,24,10.5f,Ink,true);
             var dlPath=TextAt(dlCard,"",true);dlPath.Text=folder.Text;Place(dlPath.Parent,18,40,356,36);
             var dlBrowse=ButtonAt(dlCard,"更改位置",384,40,88,36,false);
@@ -727,7 +737,7 @@ namespace LinkHarbor
             };
             dlOpen.Click+=(s,e)=>OpenFolder();
 
-            var cookieCard=MakeCard(dialog);Place(cookieCard,28,368,584,76);
+            var cookieCard=MakeCard(dialog);Place(cookieCard,28,394,584,76);
             LabelAt(cookieCard,"Cookie 列表",18,10,180,24,10.5f,Ink,true);
             var cookieStatus=LabelAt(cookieCard,"",18,40,320,24,9,Muted,false);
             Action syncCookieStatus=()=>cookieStatus.Text=cookieFiles.Length==0?"尚未绑定 Cookie 文件":String.Format("已绑定 {0} 个 Cookie 文件（按链接域名自动匹配）",cookieFiles.Length);
@@ -740,7 +750,7 @@ namespace LinkHarbor
             CookieBindingsChanged+=onCookieChanged;
             dialog.Disposed+=(s,e)=>CookieBindingsChanged-=onCookieChanged;
 
-            var sessionCard=MakeCard(dialog);Place(sessionCard,28,454,584,90);
+            var sessionCard=MakeCard(dialog);Place(sessionCard,28,480,584,90);
             LabelAt(sessionCard,"断点续传记录保存位置（session.json）",18,10,380,24,10.5f,Ink,true);
             var sessionPath=TextAt(sessionCard,"",true);
             sessionPath.Text=Path.GetDirectoryName(sessionFile);
@@ -778,7 +788,7 @@ namespace LinkHarbor
                 catch(Exception ex){MessageBox.Show(dialog,ex.Message,"无法打开目录");}
             };
 
-            var done=ButtonAt(dialog,"完成",482,556,130,36,true);dialog.CancelButton=done;done.Click+=(s,e)=>dialog.Close();
+            var done=ButtonAt(dialog,"完成",482,582,130,36,true);dialog.CancelButton=done;done.Click+=(s,e)=>dialog.Close();
             return dialog;
         }
         void ShowHelp(){using(var dialog=CreateUsageHelp())dialog.ShowDialog(this);}

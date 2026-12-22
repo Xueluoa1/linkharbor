@@ -67,6 +67,8 @@ namespace LinkHarbor
         public string SessionDirectory { get; set; }
         int maxConcurrency = 3;
         public int MaxConcurrency { get { return maxConcurrency; } set { maxConcurrency = value >= 1 && value <= 10 ? value : 3; } }
+        bool notifySound = true;
+        public bool NotifySound { get { return notifySound; } set { notifySound = value; } }
         int preferredMode,preferredVideoCodec;
         public int PreferredMode {get{return preferredMode;} set{preferredMode=value>=0 && value<4?value:0;}}
         public int PreferredVideoCodec {get{return preferredVideoCodec;} set{preferredVideoCodec=value>=0 && value<6?value:0;}}
@@ -139,6 +141,7 @@ namespace LinkHarbor
         public bool DeferredParse { get; set; }
         public string State { get; set; }
         public string File { get; set; }
+        public string TargetFolder { get; set; }
         public string Message { get; set; }
     }
 

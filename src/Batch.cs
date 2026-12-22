@@ -35,11 +35,21 @@ namespace LinkHarbor
         public bool DeferredParse {get;private set;}
         public string ExpectedKind {get;private set;}
         public string ExpectedPublishDate {get;private set;}
-        public static BatchJob FromAuthorWork(int number,AuthorWorkItem item)
+        public string TargetFolder {get;set;}
+        public static BatchJob FromDeferredLink(int number,string url,string targetFolder)
+        {
+            var job=new BatchJob(number,Arguments.ValidateUrl(url));
+            job.DeferredParse=true;
+            job.TargetFolder=targetFolder;
+            job.view.Message="已追加，等待下载";
+            return job;
+        }
+        public static BatchJob FromAuthorWork(int number,AuthorWorkItem item,string targetFolder=null)
         {
             var job=new BatchJob(number,Arguments.ValidateUrl(item.Url));
             job.ExpectedKind=item.Kind;
             job.ExpectedPublishDate=item.PublishDate??"";
+            job.TargetFolder=targetFolder;
             job.DeferredParse=true;
             job.view.Title=item.Title;
             job.view.Message="等待获取媒体流";
@@ -53,6 +63,7 @@ namespace LinkHarbor
             var job=new BatchJob(entry.Number>0?entry.Number:1,link);
             job.ExpectedKind=entry.ExpectedKind;
             job.ExpectedPublishDate=entry.PublishDate??"";
+            job.TargetFolder=entry.TargetFolder;
             job.view.Title=String.IsNullOrWhiteSpace(entry.Title)?link:entry.Title;
             if(entry.State=="Complete" && !String.IsNullOrWhiteSpace(entry.File) &&
                 (File.Exists(entry.File) || Directory.Exists(entry.File)))
@@ -83,7 +94,7 @@ namespace LinkHarbor
             return new ResumeJobEntry{
                 Number=v.Number,Url=v.Url,Title=v.Title,ExpectedKind=ExpectedKind,
                 PublishDate=!String.IsNullOrEmpty(Media!=null?Media.PublishDate:null)?Media.PublishDate:ExpectedPublishDate,
-                DeferredParse=DeferredParse || Media==null,State=state,File=v.File,Message=v.Message
+                DeferredParse=DeferredParse || Media==null,State=state,File=v.File,TargetFolder=TargetFolder,Message=v.Message
             };
         }
         public JobView Snapshot()
@@ -541,13 +552,16 @@ namespace LinkHarbor
                     string prefix="";
                     if(nameCollision)
                         using(var sha=SHA256.Create())prefix="["+BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(job.Media.Url))).Replace("-","").Substring(0,12)+"] ";
+                    string jobFolder=!String.IsNullOrWhiteSpace(job.TargetFolder)?job.TargetFolder:folder;
+                    if(job.DeferredParse)CheckedAuthorDirectory(jobFolder);
+                    else Directory.CreateDirectory(jobFolder);
                     if(video && job.Media.HasImages && !job.Media.HasVideo)
                     {
-                        await DownloadGallery(job,folder,prefix,effective,copy.Path,token);
+                        await DownloadGallery(job,jobFolder,prefix,effective,copy.Path,token);
                         job.Complete();
                         return;
                     }
-                    var args=Arguments.Download(engine.ToolsPath,job.Media,folder,effective,"",mode,height,codec);
+                    var args=Arguments.Download(engine.ToolsPath,job.Media,jobFolder,effective,"",mode,height,codec);
                     SetConnection(args,job.Media.Url,bypassDomestic,copy.Path);
                     int templateIndex=args.IndexOf("-o")+1;
                     if(prefix.Length>0)
