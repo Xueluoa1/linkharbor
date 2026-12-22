@@ -343,6 +343,8 @@ namespace LinkHarbor
                 preferences.SessionDirectory=settings.SessionDirectory??"";
                 preferences.MaxConcurrency=settings.MaxConcurrency;
                 preferences.NotifySound=settings.NotifySound;
+                preferences.NotifySoundStyle=settings.NotifySoundStyle;
+                preferences.NotifySoundVolume=settings.NotifySoundVolume;
                 sessionFile=AppPaths.ResolveSessionFile(preferences.SessionDirectory);
                 ApplyFormatPreferences(true);
                 ShowCookieBindings(settings.BoundCookieFiles());
@@ -376,7 +378,7 @@ namespace LinkHarbor
             {
                 // Keep proxy credentials in memory.
                 Uri u; string safeProxy = Uri.TryCreate(proxy.Text.Trim(), UriKind.Absolute, out u) && String.IsNullOrEmpty(u.UserInfo) ? proxy.Text.Trim() : "";
-                Settings.Update(settingsFile, s => { s.Folder = folder.Text; s.Proxy = safeProxy; s.BypassProxyForDomestic=bypassDomestic.Checked; s.CloseToTray=preferences.CloseToTray; s.SessionDirectory=preferences.SessionDirectory; s.MaxConcurrency=preferences.MaxConcurrency; s.NotifySound=preferences.NotifySound; });
+                Settings.Update(settingsFile, s => { s.Folder = folder.Text; s.Proxy = safeProxy; s.BypassProxyForDomestic=bypassDomestic.Checked; s.CloseToTray=preferences.CloseToTray; s.SessionDirectory=preferences.SessionDirectory; s.MaxConcurrency=preferences.MaxConcurrency; s.NotifySound=preferences.NotifySound; s.NotifySoundStyle=preferences.NotifySoundStyle; s.NotifySoundVolume=preferences.NotifySoundVolume; });
             }
             catch (Exception ex) { AppendLog("设置未能保存：" + ex.Message); }
         }

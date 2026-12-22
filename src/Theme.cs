@@ -381,4 +381,421 @@ namespace LinkHarbor
             Theme.Icon(g,"play",new RectangleF(Width*.27f,Height*.27f,Width*.46f,Height*.46f),Theme.Blue);
         }
     }
+    sealed class ToggleSwitch : Control
+    {
+        bool isChecked, hover;
+        public event EventHandler CheckedChanged;
+        public bool Checked
+        {
+            get { return isChecked; }
+            set
+            {
+                if (isChecked == value) return;
+                isChecked = value;
+                Invalidate();
+                var h = CheckedChanged;
+                if (h != null) h(this, EventArgs.Empty);
+            }
+        }
+        public ToggleSwitch()
+        {
+            DoubleBuffered = true;
+            SetStyle(ControlStyles.SupportsTransparentBackColor | ControlStyles.Selectable, true);
+            BackColor = Color.Transparent;
+            Cursor = Cursors.Hand;
+            TabStop = true;
+            AccessibleRole = AccessibleRole.CheckButton;
+        }
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            if (ClientSize.Width <= 4 || ClientSize.Height <= 4) return;
+            var g = e.Graphics;
+            Theme.ConfigureQuality(g);
+            float h = Height - 2f;
+            float w = Width - 2f;
+            var track = new RectangleF(1f, 1f, w, h);
+            Color trackColor = !Enabled
+                ? Color.FromArgb(226, 232, 240)
+                : isChecked
+                    ? (hover ? Color.FromArgb(54, 82, 246) : Theme.Blue)
+                    : (hover ? Color.FromArgb(182, 194, 210) : Color.FromArgb(203, 213, 225));
+            Theme.Fill(g, track, h / 2f, trackColor);
+            float pad = Math.Max(2.5f, h * 0.13f);
+            float knob = Math.Max(4f, h - pad * 2f);
+            float knobX = isChecked ? (1f + w - pad - knob) : (1f + pad);
+            float knobY = 1f + pad;
+            using (var shadow = new SolidBrush(Color.FromArgb(38, 15, 23, 42)))
+                g.FillEllipse(shadow, knobX, knobY + 1f, knob, knob);
+            using (var fill = new SolidBrush(Enabled ? Color.White : Color.FromArgb(245, 247, 250)))
+                g.FillEllipse(fill, knobX, knobY, knob, knob);
+            if (Focused && ShowFocusCues)
+                Theme.Line(g, new RectangleF(0.5f, 0.5f, Width - 1.5f, Height - 1.5f), Height / 2f, Theme.Blue, 1.2f);
+        }
+        protected override void OnMouseEnter(EventArgs e) { hover = true; Invalidate(); base.OnMouseEnter(e); }
+        protected override void OnMouseLeave(EventArgs e) { hover = false; Invalidate(); base.OnMouseLeave(e); }
+        protected override void OnClick(EventArgs e) { if (Enabled) { Focus(); Checked = !Checked; } base.OnClick(e); }
+        protected override void OnKeyDown(KeyEventArgs e)
+        {
+            if (Enabled && (e.KeyCode == Keys.Space || e.KeyCode == Keys.Enter))
+            {
+                Checked = !Checked;
+                e.Handled = true;
+                e.SuppressKeyPress = true;
+            }
+            base.OnKeyDown(e);
+        }
+        protected override void OnEnabledChanged(EventArgs e) { base.OnEnabledChanged(e); Invalidate(); }
+    }
+    sealed class VolumeSlider : Control
+    {
+        int val = 80;
+        bool dragging, hover;
+        public int Minimum = 5, Maximum = 100;
+        public event EventHandler ValueChanged;
+        public event EventHandler ValueCommitted;
+        public int Value
+        {
+            get { return val; }
+            set
+            {
+                int clamped = Math.Max(Minimum, Math.Min(Maximum, value));
+                if (val == clamped) return;
+                val = clamped;
+                Invalidate();
+                var h = ValueChanged;
+                if (h != null) h(this, EventArgs.Empty);
+            }
+        }
+        public VolumeSlider()
+        {
+            DoubleBuffered = true;
+            SetStyle(ControlStyles.SupportsTransparentBackColor | ControlStyles.Selectable, true);
+            BackColor = Color.Transparent;
+            Cursor = Cursors.Hand;
+            TabStop = true;
+        }
+        float KnobRadius() { return Math.Max(6f, Math.Min(9f, Height * 0.34f)); }
+        void SetFromX(int x)
+        {
+            float r = KnobRadius() + 2f;
+            float span = Math.Max(1f, Width - r * 2f);
+            float t = Math.Max(0f, Math.Min(1f, (x - r) / span));
+            Value = Minimum + (int)Math.Round(t * (Maximum - Minimum));
+        }
+        void Commit()
+        {
+            var h = ValueCommitted;
+            if (h != null) h(this, EventArgs.Empty);
+        }
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            if (ClientSize.Width <= 12 || ClientSize.Height <= 8) return;
+            var g = e.Graphics;
+            Theme.ConfigureQuality(g);
+            float r = KnobRadius();
+            float pad = r + 2f;
+            float trackH = Math.Max(5f, Height * 0.24f);
+            float trackY = (Height - trackH) / 2f;
+            float trackW = Math.Max(8f, Width - pad * 2f);
+            float t = Maximum > Minimum ? (float)(val - Minimum) / (Maximum - Minimum) : 0f;
+            float knobX = pad + t * trackW;
+            Theme.Fill(g, new RectangleF(pad, trackY, trackW, trackH), trackH / 2f, Color.FromArgb(224, 232, 242));
+            float fillW = Math.Max(trackH, knobX - pad);
+            if (fillW > 0.5f)
+            {
+                Color c1 = Enabled ? Color.FromArgb(88, 124, 255) : Color.FromArgb(196, 206, 222);
+                Color c2 = Enabled ? Theme.Blue : Color.FromArgb(180, 192, 210);
+                using (var p = Theme.Round(new RectangleF(pad, trackY, Math.Min(trackW, fillW), trackH), trackH / 2f))
+                using (var b = new LinearGradientBrush(new RectangleF(pad, trackY, Math.Max(4f, trackW), trackH), c1, c2, 0f))
+                    g.FillPath(b, p);
+            }
+            float d = r * 2f;
+            float cy = Height / 2f - r;
+            using (var shadow = new SolidBrush(Color.FromArgb(38, 15, 23, 42)))
+                g.FillEllipse(shadow, knobX - r, cy + 1.2f, d, d);
+            using (var fill = new SolidBrush(Enabled ? Color.White : Color.FromArgb(244, 247, 250)))
+                g.FillEllipse(fill, knobX - r, cy, d, d);
+            Color rim = !Enabled ? Color.FromArgb(190, 200, 214) : (dragging || hover ? Color.FromArgb(30, 55, 195) : Theme.Blue);
+            using (var pen = new Pen(rim, 1.8f))
+                g.DrawEllipse(pen, knobX - r, cy, d, d);
+        }
+        protected override void OnMouseEnter(EventArgs e) { hover = true; Invalidate(); base.OnMouseEnter(e); }
+        protected override void OnMouseLeave(EventArgs e) { hover = false; Invalidate(); base.OnMouseLeave(e); }
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            if (Enabled && e.Button == MouseButtons.Left)
+            {
+                Focus();
+                dragging = true;
+                Capture = true;
+                SetFromX(e.X);
+            }
+            base.OnMouseDown(e);
+        }
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            if (dragging && Enabled) SetFromX(e.X);
+            base.OnMouseMove(e);
+        }
+        protected override void OnMouseUp(MouseEventArgs e)
+        {
+            if (dragging)
+            {
+                dragging = false;
+                Capture = false;
+                Invalidate();
+                Commit();
+            }
+            base.OnMouseUp(e);
+        }
+        protected override void OnMouseWheel(MouseEventArgs e)
+        {
+            if (Enabled)
+            {
+                int prev = val;
+                Value = val + (e.Delta > 0 ? 5 : -5);
+                if (val != prev) Commit();
+            }
+            base.OnMouseWheel(e);
+        }
+        protected override bool IsInputKey(Keys keyData)
+        {
+            if (keyData == Keys.Left || keyData == Keys.Right) return true;
+            return base.IsInputKey(keyData);
+        }
+        protected override void OnKeyDown(KeyEventArgs e)
+        {
+            if (Enabled && (e.KeyCode == Keys.Left || e.KeyCode == Keys.Right))
+            {
+                int prev = val;
+                Value = val + (e.KeyCode == Keys.Right ? 5 : -5);
+                if (val != prev) Commit();
+                e.Handled = true;
+            }
+            base.OnKeyDown(e);
+        }
+        protected override void OnEnabledChanged(EventArgs e) { base.OnEnabledChanged(e); Invalidate(); }
+    }
+    static class NotificationSounds
+    {
+        public static readonly string[] Names = { "清脆风铃", "柔和木琴", "轻快水滴", "欢快成功", "极简轻叮" };
+        const int SampleRate = 44100;
+        static readonly object Sync = new object();
+        static readonly float[][] SampleCache = new float[5][];
+        static System.Media.SoundPlayer activePlayer;
+        static System.IO.MemoryStream activeStream;
+
+        public static void Play(int style, int volumePercent)
+        {
+            int idx = style >= 0 && style < Names.Length ? style : 0;
+            int vol = Math.Max(5, Math.Min(100, volumePercent));
+            try
+            {
+                float[] samples;
+                lock (Sync)
+                {
+                    samples = SampleCache[idx];
+                    if (samples == null)
+                    {
+                        samples = Synthesize(idx);
+                        SampleCache[idx] = samples;
+                    }
+                }
+                byte[] wav = EncodeWav(samples, vol / 100.0);
+                lock (Sync)
+                {
+                    if (activePlayer != null) { try { activePlayer.Stop(); activePlayer.Dispose(); } catch { } activePlayer = null; }
+                    if (activeStream != null) { try { activeStream.Dispose(); } catch { } activeStream = null; }
+                    activeStream = new System.IO.MemoryStream(wav, false);
+                    activePlayer = new System.Media.SoundPlayer(activeStream);
+                    activePlayer.Play();
+                }
+            }
+            catch { }
+        }
+
+        static float[] Synthesize(int style)
+        {
+            switch (style)
+            {
+                case 0: return BuildChime();
+                case 1: return BuildMarimba();
+                case 2: return BuildDroplet();
+                case 3: return BuildSuccess();
+                default: return BuildSoftBell();
+            }
+        }
+
+        static float[] Alloc(double seconds)
+        {
+            return new float[(int)(SampleRate * seconds)];
+        }
+
+        static void AddTone(float[] buf, double startSec, double durSec, double freq, double amp, double attackSec, double decayRate, double[] overtoneRatios, double[] overtoneAmps)
+        {
+            int start = Math.Max(0, (int)(startSec * SampleRate));
+            int end = Math.Min(buf.Length, start + (int)(durSec * SampleRate));
+            double twoPi = Math.PI * 2.0;
+            for (int i = start; i < end; i++)
+            {
+                double t = (i - start) / (double)SampleRate;
+                double attack = attackSec > 0 ? Math.Min(1.0, t / attackSec) : 1.0;
+                double env = attack * Math.Exp(-decayRate * t);
+                double remain = durSec - t;
+                if (remain < 0.04) env *= Math.Max(0.0, remain / 0.04);
+                double v = Math.Sin(twoPi * freq * t);
+                if (overtoneRatios != null && overtoneAmps != null)
+                {
+                    for (int k = 0; k < overtoneRatios.Length; k++)
+                        v += overtoneAmps[k] * Math.Sin(twoPi * freq * overtoneRatios[k] * t) * Math.Exp(-decayRate * (0.45 + 0.35 * k) * t);
+                }
+                buf[i] += (float)(amp * env * v);
+            }
+        }
+
+        static float[] Normalize(float[] buf, float peakTarget)
+        {
+            float max = 0f;
+            for (int i = 0; i < buf.Length; i++)
+            {
+                float a = Math.Abs(buf[i]);
+                if (a > max) max = a;
+            }
+            if (max > 1e-6f)
+            {
+                float gain = peakTarget / max;
+                for (int i = 0; i < buf.Length; i++) buf[i] *= gain;
+            }
+            return buf;
+        }
+
+        // 0: 清脆风铃 (~1.85s) — C6 E6 G6 C7 空灵风铃琶音 + 悠长微光余韵
+        static float[] BuildChime()
+        {
+            var buf = Alloc(1.85);
+            double[] ratios = { 2.0, 2.756, 5.404 };
+            double[] amps = { 0.32, 0.14, 0.05 };
+            AddTone(buf, 0.00, 1.80, 1046.50, 0.50, 0.005, 2.1, ratios, amps);
+            AddTone(buf, 0.14, 1.68, 1318.51, 0.48, 0.005, 2.1, ratios, amps);
+            AddTone(buf, 0.28, 1.54, 1567.98, 0.46, 0.005, 2.2, ratios, amps);
+            AddTone(buf, 0.44, 1.38, 2093.00, 0.44, 0.006, 2.3, ratios, amps);
+            return Normalize(buf, 0.88f);
+        }
+
+        // 1: 柔和木琴 (~1.75s) — G5 B5 D6 G6 温暖木琴共鸣
+        static float[] BuildMarimba()
+        {
+            var buf = Alloc(1.75);
+            double[] ratios = { 2.0, 3.98 };
+            double[] amps = { 0.18, 0.08 };
+            AddTone(buf, 0.00, 1.65, 783.99, 0.56, 0.004, 2.5, ratios, amps);
+            AddTone(buf, 0.14, 1.55, 987.77, 0.54, 0.004, 2.5, ratios, amps);
+            AddTone(buf, 0.28, 1.42, 1174.66, 0.52, 0.004, 2.5, ratios, amps);
+            AddTone(buf, 0.44, 1.28, 1567.98, 0.50, 0.005, 2.4, ratios, amps);
+            return Normalize(buf, 0.88f);
+        }
+
+        // 2: 轻快水滴 (~1.65s) — 三连清澈水滴上扬滑音 + 晶莹余波
+        static float[] BuildDroplet()
+        {
+            var buf = Alloc(1.65);
+            AddDrop(buf, 0.00, 0.45, 520.0, 1180.0, 0.72, 6.5);
+            AddDrop(buf, 0.18, 0.52, 680.0, 1480.0, 0.78, 5.8);
+            AddDrop(buf, 0.38, 0.65, 880.0, 1860.0, 0.70, 4.6);
+            AddTone(buf, 0.42, 1.20, 1760.0, 0.24, 0.020, 2.8, new[] { 1.5, 2.0 }, new[] { 0.16, 0.10 });
+            return Normalize(buf, 0.88f);
+        }
+
+        static void AddDrop(float[] buf, double startSec, double durSec, double fStart, double fEnd, double amp, double decay)
+        {
+            int start = Math.Max(0, (int)(startSec * SampleRate));
+            int end = Math.Min(buf.Length, start + (int)(durSec * SampleRate));
+            double phase = 0.0;
+            double twoPi = Math.PI * 2.0;
+            for (int i = start; i < end; i++)
+            {
+                double t = (i - start) / (double)SampleRate;
+                double progress = 1.0 - Math.Exp(-14.0 * t);
+                double freq = fStart + (fEnd - fStart) * progress;
+                phase += twoPi * freq / SampleRate;
+                double attack = Math.Min(1.0, t / 0.004);
+                double env = attack * Math.Exp(-decay * t);
+                double remain = durSec - t;
+                if (remain < 0.03) env *= Math.Max(0.0, remain / 0.03);
+                buf[i] += (float)(amp * env * (Math.Sin(phase) + 0.15 * Math.Sin(phase * 2.0)));
+            }
+        }
+
+        // 3: 欢快成功 (~1.90s) — C5 E5 G5 C6 E6 愉悦完成和弦分解
+        static float[] BuildSuccess()
+        {
+            var buf = Alloc(1.90);
+            double[] ratios = { 2.0, 3.0 };
+            double[] amps = { 0.26, 0.10 };
+            AddTone(buf, 0.00, 1.85, 523.25, 0.44, 0.005, 2.1, ratios, amps);
+            AddTone(buf, 0.12, 1.74, 659.25, 0.46, 0.005, 2.1, ratios, amps);
+            AddTone(buf, 0.24, 1.62, 783.99, 0.48, 0.005, 2.1, ratios, amps);
+            AddTone(buf, 0.38, 1.48, 1046.50, 0.54, 0.006, 2.0, ratios, amps);
+            AddTone(buf, 0.54, 1.32, 1318.51, 0.46, 0.008, 2.2, ratios, amps);
+            return Normalize(buf, 0.88f);
+        }
+
+        // 4: 极简轻叮 (~1.85s) — 纯净 A5 + 八度水晶轻叮，悠长宁静渐弱
+        static float[] BuildSoftBell()
+        {
+            var buf = Alloc(1.85);
+            double[] ratios = { 2.0, 3.0, 4.02 };
+            double[] amps = { 0.38, 0.14, 0.05 };
+            AddTone(buf, 0.00, 1.82, 880.00, 0.72, 0.006, 1.9, ratios, amps);
+            AddTone(buf, 0.08, 1.72, 1318.51, 0.22, 0.015, 2.2, new[] { 2.0 }, new[] { 0.18 });
+            return Normalize(buf, 0.88f);
+        }
+
+        static byte[] EncodeWav(float[] samples, double volume)
+        {
+            int dataBytes = samples.Length * 2;
+            byte[] wav = new byte[44 + dataBytes];
+            // RIFF header
+            wav[0] = (byte)'R'; wav[1] = (byte)'I'; wav[2] = (byte)'F'; wav[3] = (byte)'F';
+            WriteInt32(wav, 4, 36 + dataBytes);
+            wav[8] = (byte)'W'; wav[9] = (byte)'A'; wav[10] = (byte)'V'; wav[11] = (byte)'E';
+            wav[12] = (byte)'f'; wav[13] = (byte)'m'; wav[14] = (byte)'t'; wav[15] = (byte)' ';
+            WriteInt32(wav, 16, 16); // PCM chunk size
+            WriteInt16(wav, 20, 1);  // PCM format
+            WriteInt16(wav, 22, 1);  // Mono
+            WriteInt32(wav, 24, SampleRate);
+            WriteInt32(wav, 28, SampleRate * 2);
+            WriteInt16(wav, 32, 2);
+            WriteInt16(wav, 34, 16);
+            wav[36] = (byte)'d'; wav[37] = (byte)'a'; wav[38] = (byte)'t'; wav[39] = (byte)'a';
+            WriteInt32(wav, 40, dataBytes);
+
+            // Perceptual curve so low volumes feel smooth and natural
+            double scale = Math.Pow(Math.Max(0.05, Math.Min(1.0, volume)), 1.35) * 32767.0;
+            int offset = 44;
+            for (int i = 0; i < samples.Length; i++)
+            {
+                int v = (int)Math.Round(samples[i] * scale);
+                if (v > 32767) v = 32767;
+                else if (v < -32768) v = -32768;
+                wav[offset++] = (byte)(v & 0xFF);
+                wav[offset++] = (byte)((v >> 8) & 0xFF);
+            }
+            return wav;
+        }
+
+        static void WriteInt32(byte[] buf, int offset, int value)
+        {
+            buf[offset] = (byte)(value & 0xFF);
+            buf[offset + 1] = (byte)((value >> 8) & 0xFF);
+            buf[offset + 2] = (byte)((value >> 16) & 0xFF);
+            buf[offset + 3] = (byte)((value >> 24) & 0xFF);
+        }
+
+        static void WriteInt16(byte[] buf, int offset, short value)
+        {
+            buf[offset] = (byte)(value & 0xFF);
+            buf[offset + 1] = (byte)((value >> 8) & 0xFF);
+        }
+    }
 }

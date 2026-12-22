@@ -419,7 +419,7 @@ namespace LinkHarbor
                 pendingAppendJobs.Clear();
                 RefreshBatchView();batchPhase="";SetAppendInputEnabled(false);AppendBatchLogs(allProcessed);ShowDownloadSummary();SaveSession();RefreshTaskDialog();
                 if(!diagnostics && preferences.NotifySound && !token.IsCancellationRequested && jobs.Any(j=>j.Snapshot().State==JobState.Complete))
-                    try{System.Media.SystemSounds.Asterisk.Play();}catch{}
+                    NotificationSounds.Play(preferences.NotifySoundStyle, preferences.NotifySoundVolume);
             }
         }
         void ShowDownloadSummary()

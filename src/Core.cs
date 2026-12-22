@@ -69,6 +69,10 @@ namespace LinkHarbor
         public int MaxConcurrency { get { return maxConcurrency; } set { maxConcurrency = value >= 1 && value <= 10 ? value : 3; } }
         bool notifySound = true;
         public bool NotifySound { get { return notifySound; } set { notifySound = value; } }
+        int notifySoundStyle = 0;
+        public int NotifySoundStyle { get { return notifySoundStyle; } set { notifySoundStyle = value >= 0 && value < 5 ? value : 0; } }
+        int notifySoundVolume = 80;
+        public int NotifySoundVolume { get { return notifySoundVolume; } set { notifySoundVolume = value >= 5 && value <= 100 ? value : 80; } }
         int preferredMode,preferredVideoCodec;
         public int PreferredMode {get{return preferredMode;} set{preferredMode=value>=0 && value<4?value:0;}}
         public int PreferredVideoCodec {get{return preferredVideoCodec;} set{preferredVideoCodec=value>=0 && value<6?value:0;}}

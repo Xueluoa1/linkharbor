@@ -693,10 +693,10 @@ namespace LinkHarbor
         }
         Form CreatePreferencesDialog()
         {
-            var dialog=new Form{Text="拾链 " + AppInfo.DisplayVersion + " · 程序设置",ClientSize=new Size(S(640),S(636)),AutoScaleMode=AutoScaleMode.None,StartPosition=FormStartPosition.CenterParent,BackColor=Theme.Surface,Font=Font,Icon=Icon,FormBorderStyle=FormBorderStyle.FixedDialog,MaximizeBox=false,MinimizeBox=false};
+            var dialog=new Form{Text="拾链 " + AppInfo.DisplayVersion + " · 程序设置",ClientSize=new Size(S(640),S(686)),AutoScaleMode=AutoScaleMode.None,StartPosition=FormStartPosition.CenterParent,BackColor=Theme.Surface,Font=Font,Icon=Icon,FormBorderStyle=FormBorderStyle.FixedDialog,MaximizeBox=false,MinimizeBox=false};
             LabelAt(dialog,"程序设置",28,16,584,34,20,Ink,true);
 
-            var closeCard=MakeCard(dialog);Place(closeCard,28,58,584,108);
+            var closeCard=MakeCard(dialog);Place(closeCard,28,58,584,156);
             LabelAt(closeCard,"点击右上角关闭按钮（×）时",18,12,260,24,10.5f,Ink,true);
             var closeChoice=ComboAt(closeCard);
             closeChoice.Items.AddRange(new object[]{"直接关闭程序","最小化到系统托盘"});
@@ -704,12 +704,57 @@ namespace LinkHarbor
             Place(closeChoice,340,10,226,34);
             LabelAt(closeCard,"设为最小化到托盘后，可在托盘右键菜单点击“退出拾链”彻底退出程序。",18,48,548,22,8.5f,Muted,false);
             closeChoice.SelectedIndexChanged+=(s,e)=>{preferences.CloseToTray=closeChoice.SelectedIndex==1;SaveSettings();};
-            var soundCheck=new CheckBox{Text="全部下载完成后播放提示音",Checked=preferences.NotifySound,Font=TextFont(9.5f),ForeColor=Ink,BackColor=Color.Transparent,AutoSize=false};
-            Place(soundCheck,18,74,260,26);
-            soundCheck.CheckedChanged+=(s,e)=>{preferences.NotifySound=soundCheck.Checked;SaveSettings();if(soundCheck.Checked)System.Media.SystemSounds.Asterisk.Play();};
-            closeCard.Controls.Add(soundCheck);
 
-            var concCard=MakeCard(dialog);Place(concCard,28,176,584,110);
+            LabelAt(closeCard,"下载完毕提示音",18,79,130,24,10f,Ink,true);
+            var soundSwitch=new ToggleSwitch{Checked=preferences.NotifySound,AccessibleName="下载完毕提示音开关"};
+            Place(soundSwitch,152,79,46,24);
+            closeCard.Controls.Add(soundSwitch);
+            var soundStyle=ComboAt(closeCard);
+            soundStyle.Items.AddRange(NotificationSounds.Names);
+            soundStyle.SelectedIndex=Math.Max(0,Math.Min(NotificationSounds.Names.Length-1,preferences.NotifySoundStyle));
+            Place(soundStyle,212,74,260,34);
+            var previewSound=ButtonAt(closeCard,"试听",482,74,84,34,false);
+
+            LabelAt(closeCard,"提示音音量",18,120,130,22,9f,Muted,false);
+            var soundVolume=new VolumeSlider{Value=preferences.NotifySoundVolume,AccessibleName="提示音音量"};
+            Place(soundVolume,152,118,356,26);
+            closeCard.Controls.Add(soundVolume);
+            var volumeLabel=LabelAt(closeCard,preferences.NotifySoundVolume+"%",516,120,50,22,9.5f,Ink,false);
+            volumeLabel.TextAlign=ContentAlignment.MiddleRight;
+
+            Action syncSoundControls=()=>{
+                bool on=soundSwitch.Checked;
+                soundStyle.Enabled=on;
+                previewSound.Enabled=on;
+                soundVolume.Enabled=on;
+                volumeLabel.ForeColor=on?Ink:Muted;
+            };
+            syncSoundControls();
+            soundSwitch.CheckedChanged+=(s,e)=>{
+                preferences.NotifySound=soundSwitch.Checked;
+                SaveSettings();
+                syncSoundControls();
+                if(soundSwitch.Checked)NotificationSounds.Play(preferences.NotifySoundStyle,preferences.NotifySoundVolume);
+            };
+            soundStyle.SelectedIndexChanged+=(s,e)=>{
+                if(soundStyle.SelectedIndex<0)return;
+                preferences.NotifySoundStyle=soundStyle.SelectedIndex;
+                SaveSettings();
+                if(soundSwitch.Checked)NotificationSounds.Play(preferences.NotifySoundStyle,preferences.NotifySoundVolume);
+            };
+            previewSound.Click+=(s,e)=>NotificationSounds.Play(preferences.NotifySoundStyle,preferences.NotifySoundVolume);
+            soundVolume.ValueChanged+=(s,e)=>{
+                preferences.NotifySoundVolume=soundVolume.Value;
+                volumeLabel.Text=soundVolume.Value+"%";
+            };
+            soundVolume.ValueCommitted+=(s,e)=>{
+                preferences.NotifySoundVolume=soundVolume.Value;
+                volumeLabel.Text=soundVolume.Value+"%";
+                SaveSettings();
+                if(soundSwitch.Checked)NotificationSounds.Play(preferences.NotifySoundStyle,preferences.NotifySoundVolume);
+            };
+
+            var concCard=MakeCard(dialog);Place(concCard,28,224,584,110);
             LabelAt(concCard,"同时下载任务数量",18,12,220,24,10.5f,Ink,true);
             var concChoice=ComboAt(concCard);
             for(int n=1;n<=10;n++)
@@ -724,7 +769,7 @@ namespace LinkHarbor
                 RefreshTaskDialog();
             };
 
-            var dlCard=MakeCard(dialog);Place(dlCard,28,296,584,88);
+            var dlCard=MakeCard(dialog);Place(dlCard,28,344,584,88);
             LabelAt(dlCard,"文件下载位置",18,10,200,24,10.5f,Ink,true);
             var dlPath=TextAt(dlCard,"",true);dlPath.Text=folder.Text;Place(dlPath.Parent,18,40,356,36);
             var dlBrowse=ButtonAt(dlCard,"更改位置",384,40,88,36,false);
@@ -737,7 +782,7 @@ namespace LinkHarbor
             };
             dlOpen.Click+=(s,e)=>OpenFolder();
 
-            var cookieCard=MakeCard(dialog);Place(cookieCard,28,394,584,76);
+            var cookieCard=MakeCard(dialog);Place(cookieCard,28,442,584,76);
             LabelAt(cookieCard,"Cookie 列表",18,10,180,24,10.5f,Ink,true);
             var cookieStatus=LabelAt(cookieCard,"",18,40,320,24,9,Muted,false);
             Action syncCookieStatus=()=>cookieStatus.Text=cookieFiles.Length==0?"尚未绑定 Cookie 文件":String.Format("已绑定 {0} 个 Cookie 文件（按链接域名自动匹配）",cookieFiles.Length);
@@ -750,7 +795,7 @@ namespace LinkHarbor
             CookieBindingsChanged+=onCookieChanged;
             dialog.Disposed+=(s,e)=>CookieBindingsChanged-=onCookieChanged;
 
-            var sessionCard=MakeCard(dialog);Place(sessionCard,28,480,584,90);
+            var sessionCard=MakeCard(dialog);Place(sessionCard,28,528,584,90);
             LabelAt(sessionCard,"断点续传记录保存位置（session.json）",18,10,380,24,10.5f,Ink,true);
             var sessionPath=TextAt(sessionCard,"",true);
             sessionPath.Text=Path.GetDirectoryName(sessionFile);
@@ -788,7 +833,7 @@ namespace LinkHarbor
                 catch(Exception ex){MessageBox.Show(dialog,ex.Message,"无法打开目录");}
             };
 
-            var done=ButtonAt(dialog,"完成",482,582,130,36,true);dialog.CancelButton=done;done.Click+=(s,e)=>dialog.Close();
+            var done=ButtonAt(dialog,"完成",482,632,130,36,true);dialog.CancelButton=done;done.Click+=(s,e)=>dialog.Close();
             return dialog;
         }
         void ShowHelp(){using(var dialog=CreateUsageHelp())dialog.ShowDialog(this);}
